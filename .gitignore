@@ -43,3 +43,6 @@ web/public/sources/
 # 测试覆盖率产物
 coverage/
 **/coverage/
+
+# 设计提案临时预览资产（本地保留，仅将最终定稿素材入仓）
+docs/design/icon_proposals*/

@@ -60,9 +60,7 @@ function mountApp(): void {
       <div class="topbar-inner">
         <div class="brand" id="brand-home">
           <span class="brand-mark">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <polygon points="6,4 20,12 6,20"></polygon>
-            </svg>
+            <img src="./icons/icon-192.png" alt="猿视频" class="brand-mark-img" width="34" height="34" />
           </span>
           <span>猿视频 YuanSP</span>
           <span class="brand-sub">YSP-v2</span>

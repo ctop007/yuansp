@@ -1,0 +1,795 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
+import 'package:ysp_protocol/ysp_protocol.dart';
+
+import 'crypto/media_decryptor.dart';
+
+/// 本地 HTTP 媒体代理服务器抽象契约（支持静态托管、Range 206 及动态反代）。
+abstract class LocalMediaProxyServer {
+  /// 启动本地代理监听服务。
+  Future<void> start({int preferredPort = 0});
+
+  /// 停止服务并释放端口与缓存。
+  Future<void> stop();
+
+  /// 当前代理服务根地址（例如 http://127.0.0.1:8801）。
+  String get baseUrl;
+
+  /// 当前绑定端口。
+  int get port;
+
+  /// 服务是否正在运行。
+  bool get isRunning;
+
+  /// 将内存字节写入本地代理沙箱目录，返回完整可访问地址。
+  Future<String> registerLocalFile(String relativePath, Uint8List bytes);
+
+  /// 拼接本地静态文件的代理访问地址。
+  String buildLocalFileUrl(String relativePath);
+
+  /// 为需要请求头或解密的远程流生成本地反向代理地址。
+  String buildReverseProxyUrl(
+    String targetUrl, {
+    Map<String, String> headers = const {},
+    MediaDecryptSpec? decrypt,
+  });
+
+  /// 清理本地代理目录中的过期临时文件。
+  Future<void> cleanupTempFiles();
+
+  /// 清理全部本地代理文件。
+  Future<void> dispose();
+}
+
+/// 内存短期反代令牌条目，避免将敏感请求头暴露在 URL 查询参数中。
+class _ProxyTokenEntry {
+  _ProxyTokenEntry({
+    required this.token,
+    required this.signature,
+    required this.targetUrl,
+    required this.headers,
+    required this.decrypt,
+    required this.createdAt,
+  });
+
+  final String token;
+  final String signature;
+  final String targetUrl;
+  final Map<String, String> headers;
+  final MediaDecryptSpec? decrypt;
+  final DateTime createdAt;
+}
+
+/// 本地 HTTP 媒体代理服务器生产实现。
+class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
+  LocalMediaProxyServerImpl({
+    required Directory rootDir,
+    Dio? dio,
+    Duration tokenTtl = const Duration(hours: 6),
+    Duration tempFileMaxAge = const Duration(hours: 24),
+  })  : _rootDir = rootDir,
+        _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 15),
+                receiveTimeout: const Duration(seconds: 30),
+                followRedirects: true,
+                maxRedirects: 5,
+                validateStatus: (_) => true,
+              ),
+            ),
+        _ownsDio = dio == null,
+        _tokenTtl = tokenTtl,
+        _tempFileMaxAge = tempFileMaxAge;
+
+  static final Random _random = Random.secure();
+  static final RegExp _rangePattern = RegExp(r'^bytes=(\d*)-(\d*)$');
+  static final RegExp _uriAttrPattern = RegExp(r'URI="([^"]+)"');
+  static const int _maxTokenCount = 4096;
+
+  final Directory _rootDir;
+  final Dio _dio;
+  final bool _ownsDio;
+  final Duration _tokenTtl;
+  final Duration _tempFileMaxAge;
+
+  HttpServer? _server;
+  StreamSubscription<HttpRequest>? _serverSub;
+  int _port = 0;
+
+  final Map<String, _ProxyTokenEntry> _tokens = {};
+  final Map<String, String> _signatureIndex = {};
+
+  @override
+  String get baseUrl => _port > 0 ? 'http://127.0.0.1:$_port' : '';
+
+  @override
+  int get port => _port;
+
+  @override
+  bool get isRunning => _server != null;
+
+  @override
+  Future<void> start({int preferredPort = 0}) async {
+    if (_server != null) return;
+    if (!await _rootDir.exists()) {
+      await _rootDir.create(recursive: true);
+    }
+
+    if (preferredPort > 0) {
+      try {
+        _server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          preferredPort,
+        );
+      } on SocketException {
+        _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      }
+    } else {
+      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    }
+
+    _port = _server!.port;
+    _serverSub = _server!.listen(
+      (request) {
+        // 为每次请求独立捕获异常，确保单次异常绝不影响监听循环与端口稳定性
+        unawaited(_handleRequestSafely(request));
+      },
+      onError: (_) {},
+      cancelOnError: false,
+    );
+  }
+
+  @override
+  Future<void> stop() async {
+    await _serverSub?.cancel();
+    _serverSub = null;
+    await _server?.close(force: true);
+    _server = null;
+    _port = 0;
+  }
+
+  @override
+  Future<String> registerLocalFile(String relativePath, Uint8List bytes) async {
+    if (!await _rootDir.exists()) {
+      await _rootDir.create(recursive: true);
+    }
+    final resolvedFile = _resolveSafeFile(relativePath);
+    if (resolvedFile == null) {
+      throw ArgumentError.value(
+        relativePath,
+        'relativePath',
+        '非法相对路径，禁止目录穿越',
+      );
+    }
+    final parent = resolvedFile.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
+    await resolvedFile.writeAsBytes(bytes, flush: true);
+    return buildLocalFileUrl(relativePath);
+  }
+
+  @override
+  String buildLocalFileUrl(String relativePath) {
+    final segments = _sanitizeRelativeSegments(relativePath);
+    if (segments == null || segments.isEmpty) {
+      return '$baseUrl/files/';
+    }
+    final encoded = segments.map(Uri.encodeComponent).join('/');
+    return '$baseUrl/files/$encoded';
+  }
+
+  @override
+  String buildReverseProxyUrl(
+    String targetUrl, {
+    Map<String, String> headers = const {},
+    MediaDecryptSpec? decrypt,
+  }) {
+    final trimmed = targetUrl.trim();
+    if (trimmed.isEmpty) return trimmed;
+    if (_server == null || _port <= 0) {
+      return trimmed;
+    }
+
+    _purgeExpiredTokens();
+
+    final normalizedHeaders = Map<String, String>.unmodifiable(headers);
+    final signature = _computeSignature(trimmed, normalizedHeaders, decrypt);
+    final existingToken = _signatureIndex[signature];
+    if (existingToken != null && _tokens.containsKey(existingToken)) {
+      return '$baseUrl/proxy?token=$existingToken';
+    }
+
+    if (_tokens.length >= _maxTokenCount) {
+      final oldestKey = _tokens.keys.first;
+      final removed = _tokens.remove(oldestKey);
+      if (removed != null) {
+        _signatureIndex.remove(removed.signature);
+      }
+    }
+
+    final token = _generateToken();
+    _tokens[token] = _ProxyTokenEntry(
+      token: token,
+      signature: signature,
+      targetUrl: trimmed,
+      headers: normalizedHeaders,
+      decrypt: decrypt,
+      createdAt: DateTime.now(),
+    );
+    _signatureIndex[signature] = token;
+    return '$baseUrl/proxy?token=$token';
+  }
+
+  @override
+  Future<void> cleanupTempFiles() async {
+    _purgeExpiredTokens();
+    if (!await _rootDir.exists()) return;
+
+    final now = DateTime.now();
+    await for (final entity in _rootDir.list(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          final isTempFile =
+              entity.path.endsWith('.tmp') ||
+              p.isWithin(p.join(_rootDir.path, 'temp'), entity.path);
+          if (isTempFile) {
+            final modified = await entity.lastModified();
+            if (now.difference(modified) >= _tempFileMaxAge ||
+                entity.path.endsWith('.tmp')) {
+              await entity.delete();
+            }
+          } else {
+            final modified = await entity.lastModified();
+            if (now.difference(modified) >= _tempFileMaxAge) {
+              await entity.delete();
+            }
+          }
+        } on FileSystemException {
+          // 忽略已被外部删除或占用的文件
+        }
+      }
+    }
+
+    // 清理遗留空目录
+    await _pruneEmptyDirectories(_rootDir);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await stop();
+    _tokens.clear();
+    _signatureIndex.clear();
+    if (_ownsDio) {
+      _dio.close(force: true);
+    }
+    if (await _rootDir.exists()) {
+      try {
+        await for (final entity in _rootDir.list(followLinks: false)) {
+          await entity.delete(recursive: true);
+        }
+      } on FileSystemException {
+        // 忽略释放阶段的磁盘清理异常
+      }
+    }
+  }
+
+  Future<void> _handleRequestSafely(HttpRequest request) async {
+    try {
+      await _handleRequest(request);
+    } on Object {
+      try {
+        request.response.statusCode = HttpStatus.internalServerError;
+        await request.response.close();
+      } on Object {
+        // 响应可能已关闭，静默忽略
+      }
+    }
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    final response = request.response;
+    response.headers.set('Access-Control-Allow-Origin', '*');
+    response.headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+    if (request.method == 'OPTIONS') {
+      response.statusCode = HttpStatus.noContent;
+      await response.close();
+      return;
+    }
+
+    if (request.method != 'GET' && request.method != 'HEAD') {
+      response.statusCode = HttpStatus.methodNotAllowed;
+      await response.close();
+      return;
+    }
+
+    final rawPath = request.uri.path;
+    if (rawPath.startsWith('/files/')) {
+      await _serveStaticFile(request, rawPath.substring('/files/'.length));
+      return;
+    }
+
+    if (rawPath == '/proxy') {
+      await _serveReverseProxy(request);
+      return;
+    }
+
+    response.statusCode = HttpStatus.notFound;
+    await response.close();
+  }
+
+  Future<void> _serveStaticFile(HttpRequest request, String encodedRelPath) async {
+    final response = request.response;
+
+    // 检测原始请求路径中是否夹带潜在穿越片段（包括编码后的 %2e%2e 或反斜杠）
+    final rawSegments = encodedRelPath.split('/');
+    final decodedSegments = <String>[];
+    for (final seg in rawSegments) {
+      if (seg.isEmpty) continue;
+      final String decoded;
+      try {
+        decoded = Uri.decodeComponent(seg);
+      } on FormatException {
+        response.statusCode = HttpStatus.badRequest;
+        await response.close();
+        return;
+      }
+      if (decoded == '.' ||
+          decoded == '..' ||
+          decoded.contains('..') ||
+          decoded.contains('/') ||
+          decoded.contains('\\') ||
+          decoded.contains('\u0000')) {
+        response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
+      decodedSegments.add(decoded);
+    }
+
+    if (decodedSegments.isEmpty) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+
+    final file = _resolveSafeFileFromSegments(decodedSegments);
+    if (file == null) {
+      response.statusCode = HttpStatus.forbidden;
+      await response.close();
+      return;
+    }
+
+    if (!await file.exists()) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+
+    // 校验符号链接解析后的真实路径也必须位于沙箱根目录之内
+    try {
+      final canonicalRoot = await _rootDir.resolveSymbolicLinks();
+      final canonicalFile = await file.resolveSymbolicLinks();
+      if (!p.isWithin(canonicalRoot, canonicalFile)) {
+        response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
+    } on FileSystemException {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+
+    final totalLength = await file.length();
+    final contentType = _detectMimeType(file.path);
+    response.headers.set(HttpHeaders.contentTypeHeader, contentType);
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+
+    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+    if (rangeHeader != null && rangeHeader.trim().isNotEmpty) {
+      final parsedRange = _parseRangeHeader(rangeHeader, totalLength);
+      if (parsedRange == null) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$totalLength');
+        await response.close();
+        return;
+      }
+
+      final (start, end) = parsedRange;
+      final contentLen = end - start + 1;
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-$end/$totalLength',
+      );
+      response.headers.set(HttpHeaders.contentLengthHeader, contentLen.toString());
+
+      if (request.method != 'HEAD' && contentLen > 0) {
+        await response.addStream(file.openRead(start, end + 1));
+      }
+      await response.close();
+      return;
+    }
+
+    response.statusCode = HttpStatus.ok;
+    response.headers.set(HttpHeaders.contentLengthHeader, totalLength.toString());
+    if (request.method != 'HEAD' && totalLength > 0) {
+      await response.addStream(file.openRead());
+    }
+    await response.close();
+  }
+
+  Future<void> _serveReverseProxy(HttpRequest request) async {
+    final response = request.response;
+    _purgeExpiredTokens();
+
+    final token = request.uri.queryParameters['token']?.trim() ?? '';
+    final entry = _tokens[token];
+    if (token.isEmpty || entry == null) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
+
+    final forwardHeaders = <String, dynamic>{};
+    entry.headers.forEach((key, value) {
+      forwardHeaders[key] = value;
+    });
+
+    // 透传客户端 Range / If-Range 请求头以支持播放拖动和断点续传
+    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+    if (rangeHeader != null && rangeHeader.isNotEmpty) {
+      forwardHeaders[HttpHeaders.rangeHeader] = rangeHeader;
+    }
+    final ifRangeHeader = request.headers.value(HttpHeaders.ifRangeHeader);
+    if (ifRangeHeader != null && ifRangeHeader.isNotEmpty) {
+      forwardHeaders[HttpHeaders.ifRangeHeader] = ifRangeHeader;
+    }
+
+    final Response<ResponseBody> upstream;
+    try {
+      upstream = await _dio.request<ResponseBody>(
+        entry.targetUrl,
+        options: Options(
+          method: request.method,
+          headers: forwardHeaders,
+          responseType: ResponseType.stream,
+          validateStatus: (_) => true,
+        ),
+      );
+    } on DioException catch (e) {
+      response.statusCode =
+          e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout
+          ? HttpStatus.gatewayTimeout
+          : HttpStatus.badGateway;
+      await response.close();
+      return;
+    }
+
+    final upstreamStatus = upstream.statusCode ?? HttpStatus.badGateway;
+    final upstreamBody = upstream.data;
+    final upstreamContentType =
+        upstream.headers.value(HttpHeaders.contentTypeHeader) ?? '';
+
+    final isM3u8ByUrlOrType = _looksLikeM3u8(
+      entry.targetUrl,
+      upstreamContentType,
+    );
+    final hasDecrypt = entry.decrypt != null && entry.decrypt!.isEnabled;
+
+    if (request.method == 'HEAD' || upstreamBody == null) {
+      response.statusCode = upstreamStatus;
+      _copyUpstreamHeaders(
+        upstream.headers,
+        response.headers,
+        overrideLength: null,
+      );
+      await response.close();
+      return;
+    }
+
+    // M3U8 列表需要读取文本并重写内部相对/绝对切片与密钥地址，使其继续经过本地代理
+    if (isM3u8ByUrlOrType && upstreamStatus >= 200 && upstreamStatus < 300) {
+      final rawBytes = await _collectBytes(upstreamBody.stream);
+      var playlistBytes = rawBytes;
+      if (!_startsWithExtM3u(rawBytes) && hasDecrypt) {
+        playlistBytes = MediaDecryptor.decryptBytes(rawBytes, entry.decrypt);
+      }
+
+      final playlistText = utf8.decode(playlistBytes, allowMalformed: true);
+      final rewritten = _rewriteM3u8Playlist(playlistText, entry);
+      final outBytes = Uint8List.fromList(utf8.encode(rewritten));
+
+      response.statusCode = HttpStatus.ok;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl; charset=utf-8',
+      );
+      response.headers.set(
+        HttpHeaders.contentLengthHeader,
+        outBytes.length.toString(),
+      );
+      response.add(outBytes);
+      await response.close();
+      return;
+    }
+
+    // 若启用了载荷解密（如加密封面图或加密 TS 分片），在本地网关完成解密后返回
+    if (hasDecrypt && upstreamStatus >= 200 && upstreamStatus < 300) {
+      final rawBytes = await _collectBytes(upstreamBody.stream);
+      final decrypted = MediaDecryptor.decryptBytes(rawBytes, entry.decrypt);
+
+      response.statusCode = upstreamStatus;
+      _copyUpstreamHeaders(
+        upstream.headers,
+        response.headers,
+        overrideLength: decrypted.length,
+      );
+      response.add(decrypted);
+      await response.close();
+      return;
+    }
+
+    // 默认走零缓冲流式透传，保证大文件播放与拖动响应速度
+    response.statusCode = upstreamStatus;
+    _copyUpstreamHeaders(
+      upstream.headers,
+      response.headers,
+      overrideLength: null,
+    );
+    await response.addStream(upstreamBody.stream);
+    await response.close();
+  }
+
+  String _rewriteM3u8Playlist(String content, _ProxyTokenEntry entry) {
+    final baseUri = Uri.parse(entry.targetUrl);
+    final lines = const LineSplitter().convert(content);
+    final buffer = StringBuffer();
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        buffer.writeln();
+        continue;
+      }
+
+      if (trimmed.startsWith('#')) {
+        // 改写 #EXT-X-KEY / #EXT-X-MAP / #EXT-X-MEDIA 等标签中的 URI="..."
+        if (trimmed.contains('URI="')) {
+          final isKeyTag = trimmed.startsWith('#EXT-X-KEY');
+          final rewrittenLine = line.replaceAllMapped(_uriAttrPattern, (match) {
+            final rawUri = match.group(1) ?? '';
+            if (rawUri.isEmpty) return match.group(0)!;
+            final resolved = baseUri.resolve(rawUri).toString();
+            final proxied = buildReverseProxyUrl(
+              resolved,
+              headers: entry.headers,
+              decrypt: isKeyTag ? null : entry.decrypt,
+            );
+            return 'URI="$proxied"';
+          });
+          buffer.writeln(rewrittenLine);
+        } else {
+          buffer.writeln(line);
+        }
+        continue;
+      }
+
+      // 普通分片或子播放列表行
+      final resolved = baseUri.resolve(trimmed).toString();
+      final proxied = buildReverseProxyUrl(
+        resolved,
+        headers: entry.headers,
+        decrypt: entry.decrypt,
+      );
+      buffer.writeln(proxied);
+    }
+
+    return buffer.toString();
+  }
+
+  void _copyUpstreamHeaders(
+    Headers source,
+    HttpHeaders target, {
+    required int? overrideLength,
+  }) {
+    const passthroughHeaders = [
+      HttpHeaders.contentTypeHeader,
+      HttpHeaders.contentRangeHeader,
+      HttpHeaders.acceptRangesHeader,
+      HttpHeaders.cacheControlHeader,
+      HttpHeaders.etagHeader,
+      HttpHeaders.lastModifiedHeader,
+    ];
+    for (final name in passthroughHeaders) {
+      final val = source.value(name);
+      if (val != null && val.isNotEmpty) {
+        target.set(name, val);
+      }
+    }
+
+    if (overrideLength != null) {
+      target.set(HttpHeaders.contentLengthHeader, overrideLength.toString());
+    } else {
+      final upstreamLen = source.value(HttpHeaders.contentLengthHeader);
+      if (upstreamLen != null && upstreamLen.isNotEmpty) {
+        target.set(HttpHeaders.contentLengthHeader, upstreamLen);
+      }
+    }
+  }
+
+  Future<Uint8List> _collectBytes(Stream<Uint8List> stream) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  bool _looksLikeM3u8(String targetUrl, String contentType) {
+    final lowerType = contentType.toLowerCase();
+    if (lowerType.contains('mpegurl') || lowerType.contains('m3u8')) {
+      return true;
+    }
+    final uri = Uri.tryParse(targetUrl);
+    final path = (uri?.path ?? targetUrl).toLowerCase();
+    return path.endsWith('.m3u8') || path.endsWith('.m3u');
+  }
+
+  bool _startsWithExtM3u(Uint8List bytes) {
+    if (bytes.length < 7) return false;
+    final prefix = utf8.decode(
+      bytes.sublist(0, bytes.length < 16 ? bytes.length : 16),
+      allowMalformed: true,
+    );
+    return prefix.trimLeft().startsWith('#EXTM3U');
+  }
+
+  File? _resolveSafeFile(String relativePath) {
+    final segments = _sanitizeRelativeSegments(relativePath);
+    if (segments == null || segments.isEmpty) return null;
+    return _resolveSafeFileFromSegments(segments);
+  }
+
+  File? _resolveSafeFileFromSegments(List<String> segments) {
+    final rootNorm = p.normalize(_rootDir.absolute.path);
+    final candidate = p.normalize(p.joinAll([rootNorm, ...segments]));
+    if (!p.isWithin(rootNorm, candidate)) {
+      return null;
+    }
+    return File(candidate);
+  }
+
+  List<String>? _sanitizeRelativeSegments(String relativePath) {
+    final normalizedSlashes = relativePath.replaceAll('\\', '/').trim();
+    if (normalizedSlashes.isEmpty) return null;
+    final rawSegments = normalizedSlashes.split('/');
+    final result = <String>[];
+    for (final seg in rawSegments) {
+      if (seg.isEmpty) continue;
+      if (seg == '.' ||
+          seg == '..' ||
+          seg.contains('..') ||
+          seg.contains('\u0000')) {
+        return null;
+      }
+      result.add(seg);
+    }
+    return result;
+  }
+
+  (int, int)? _parseRangeHeader(String header, int totalLength) {
+    if (totalLength <= 0) return null;
+    final match = _rangePattern.firstMatch(header.trim().toLowerCase());
+    if (match == null) return null;
+
+    final startStr = match.group(1) ?? '';
+    final endStr = match.group(2) ?? '';
+    if (startStr.isEmpty && endStr.isEmpty) return null;
+
+    if (startStr.isEmpty) {
+      final suffixLen = int.tryParse(endStr);
+      if (suffixLen == null || suffixLen <= 0) return null;
+      final start = totalLength > suffixLen ? totalLength - suffixLen : 0;
+      return (start, totalLength - 1);
+    }
+
+    final start = int.tryParse(startStr);
+    if (start == null || start < 0 || start >= totalLength) return null;
+
+    if (endStr.isEmpty) {
+      return (start, totalLength - 1);
+    }
+
+    final end = int.tryParse(endStr);
+    if (end == null || end < start) return null;
+    final clampedEnd = end >= totalLength ? totalLength - 1 : end;
+    return (start, clampedEnd);
+  }
+
+  String _detectMimeType(String filePath) {
+    final ext = p.extension(filePath).toLowerCase();
+    return switch (ext) {
+      '.m3u8' || '.m3u' => 'application/vnd.apple.mpegurl; charset=utf-8',
+      '.ts' => 'video/mp2t',
+      '.key' => 'application/octet-stream',
+      '.mp4' => 'video/mp4',
+      '.m4s' => 'video/iso.segment',
+      '.webm' => 'video/webm',
+      '.flv' => 'video/x-flv',
+      '.vtt' => 'text/vtt; charset=utf-8',
+      '.srt' => 'application/x-subrip; charset=utf-8',
+      '.ass' || '.ssa' => 'text/plain; charset=utf-8',
+      '.jpg' || '.jpeg' => 'image/jpeg',
+      '.png' => 'image/png',
+      '.webp' => 'image/webp',
+      '.gif' => 'image/gif',
+      '.json' => 'application/json; charset=utf-8',
+      _ => 'application/octet-stream',
+    };
+  }
+
+  String _computeSignature(
+    String targetUrl,
+    Map<String, String> headers,
+    MediaDecryptSpec? decrypt,
+  ) {
+    final sortedKeys = headers.keys.toList()..sort();
+    final headerPart = sortedKeys.map((k) => '$k=${headers[k]}').join('&');
+    final decryptPart = decrypt == null
+        ? 'none'
+        : '${decrypt.algorithm.name}:${decrypt.key ?? ''}:${decrypt.iv ?? ''}:${decrypt.byteLength}:${decrypt.headerMagicCheck}';
+    return '$targetUrl|$headerPart|$decryptPart';
+  }
+
+  String _generateToken() {
+    final bytes = List<int>.generate(12, (_) => _random.nextInt(256));
+    final buffer = StringBuffer();
+    for (final b in bytes) {
+      buffer.write(b.toRadixString(16).padLeft(2, '0'));
+    }
+    return buffer.toString();
+  }
+
+  void _purgeExpiredTokens() {
+    final now = DateTime.now();
+    final expiredKeys = <String>[];
+    _tokens.forEach((key, entry) {
+      if (now.difference(entry.createdAt) > _tokenTtl) {
+        expiredKeys.add(key);
+      }
+    });
+    for (final key in expiredKeys) {
+      final removed = _tokens.remove(key);
+      if (removed != null) {
+        _signatureIndex.remove(removed.signature);
+      }
+    }
+  }
+
+  Future<void> _pruneEmptyDirectories(Directory dir) async {
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is Directory) {
+        await _pruneEmptyDirectories(entity);
+        try {
+          if (await entity.list(followLinks: false).isEmpty) {
+            await entity.delete();
+          }
+        } on FileSystemException {
+          // 忽略并发删除竞争
+        }
+      }
+    }
+  }
+}

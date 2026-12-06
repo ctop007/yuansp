@@ -1,0 +1,1205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yuansp.github.io/schemas/source.schema.json",
+  "title": "猿视频 YSP-v2 视频源清单（SourceManifest）",
+  "description": "定义与客户端完全解耦的开放视频源描述格式，支持 catalog / cms / rule / js / legacyJsV1 五种执行引擎。",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "version",
+    "engineType"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "string",
+      "title": "源唯一标识",
+      "description": "全局唯一源标识符，建议使用反向域名或小写字母+点/下划线/横线（2-64位）。",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$"
+    },
+    "name": {
+      "type": "string",
+      "title": "源展示名称",
+      "description": "展示在源商店与首页切换栏中的名称。",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "title": "源版本号",
+      "description": "符合 SemVer 语义化版本规范的版本字符串，例如 2.0.0 或 v2.1.0-rc.1。",
+      "pattern": "^v?\\d+(?:\\.\\d+)?(?:\\.\\d+)?(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "protocolVersion": {
+      "type": "string",
+      "title": "协议版本",
+      "description": "YSP 协议版本号，v2 规范固定为 2.0，旧版兼容源为 1.0。",
+      "default": "2.0"
+    },
+    "author": {
+      "type": "string",
+      "title": "作者",
+      "description": "源作者名称或 GitHub 用户名。"
+    },
+    "description": {
+      "type": "string",
+      "title": "源简介",
+      "description": "对源内容范围、特性或使用注意事项的中文描述。"
+    },
+    "icon": {
+      "type": "string",
+      "title": "源图标地址",
+      "description": "源图标的 HTTP/HTTPS 地址或 Data URI。",
+      "format": "uri"
+    },
+    "homepage": {
+      "type": "string",
+      "title": "源主页或开源仓库地址",
+      "description": "源所属 GitHub 仓库或项目说明页面链接。",
+      "format": "uri"
+    },
+    "tags": {
+      "type": "array",
+      "title": "分类标签",
+      "description": "用于源商店搜索筛选的标签集合，例如 开源电影、动画、直播、短视频。",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "nsfw": {
+      "type": "boolean",
+      "title": "限制级标记",
+      "description": "用于安全过滤或隐私隔离的标记；开源默认源严禁包含违规内容并应保持 false。",
+      "default": false
+    },
+    "engineType": {
+      "type": "string",
+      "title": "执行引擎类型",
+      "description": "驱动该视频源的核心执行引擎。",
+      "enum": [
+        "catalog",
+        "cms",
+        "rule",
+        "js",
+        "legacyJsV1"
+      ]
+    },
+    "capabilities": {
+      "type": "array",
+      "title": "功能能力标签",
+      "description": "声明该源支持的客户端能力集合。",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/SourceCapability"
+      }
+    },
+    "config": {
+      "type": "object",
+      "title": "引擎专属配置对象",
+      "description": "针对不同 engineType 提供声明式配置（如 catalog 的 tabs/sections/items/catalogUrl/m3uUrl，cms 的 apiBase，rule 的 home/search/detail/play）。",
+      "default": {}
+    },
+    "scriptCode": {
+      "type": "string",
+      "title": "内联脚本代码",
+      "description": "适用于 js 或 legacyJsV1 引擎的内联 JavaScript 代码文本。"
+    },
+    "scriptUrl": {
+      "type": "string",
+      "title": "远程脚本地址",
+      "description": "适用于 js 或 legacyJsV1 引擎的远程脚本地址（通常为 GitHub Raw URL）。",
+      "format": "uri"
+    },
+    "updateUrl": {
+      "type": "string",
+      "title": "源清单自动更新地址",
+      "description": "指向最新 .ysp.json 清单文件的远程地址，供客户端检测更新。",
+      "format": "uri"
+    },
+    "sha256": {
+      "type": "string",
+      "title": "SHA-256 完整性摘要",
+      "description": "源文件内容或脚本文件的 64 位十六进制 SHA-256 摘要，用于防篡改校验。",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "minAppVersion": {
+      "type": "string",
+      "title": "最低客户端版本",
+      "description": "要求客户端满足的最低 SemVer 版本号，例如 2.0.0。"
+    },
+    "headers": {
+      "type": "object",
+      "title": "全局默认请求头",
+      "description": "该源所有网络请求默认附加的 HTTP 请求头键值对。",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "engineType": {
+            "const": "catalog"
+          }
+        },
+        "required": [
+          "engineType"
+        ]
+      },
+      "then": {
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/$defs/CatalogConfig"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "engineType": {
+            "const": "cms"
+          }
+        },
+        "required": [
+          "engineType"
+        ]
+      },
+      "then": {
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/$defs/CmsConfig"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "engineType": {
+            "const": "rule"
+          }
+        },
+        "required": [
+          "engineType"
+        ]
+      },
+      "then": {
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/$defs/RuleConfig"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "engineType": {
+            "enum": [
+              "js",
+              "legacyJsV1"
+            ]
+          }
+        },
+        "required": [
+          "engineType"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "scriptCode"
+            ],
+            "properties": {
+              "scriptCode": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "scriptUrl"
+            ],
+            "properties": {
+              "scriptUrl": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "SourceCapability": {
+      "type": "string",
+      "title": "源能力枚举",
+      "enum": [
+        "home",
+        "search",
+        "filter",
+        "detail",
+        "play",
+        "shortFeed",
+        "danmaku",
+        "creator",
+        "download",
+        "sniff"
+      ]
+    },
+    "LayoutHint": {
+      "type": "string",
+      "title": "语义化排版提示",
+      "enum": [
+        "posterGrid",
+        "landscapeGrid",
+        "waterfall",
+        "bannerCarousel",
+        "horizontalRail",
+        "shortFeed",
+        "compactList"
+      ]
+    },
+    "MediaDecryptSpec": {
+      "type": "object",
+      "title": "媒体解密规格",
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "enum": [
+            "none",
+            "xor",
+            "aesCbc",
+            "aesEcb"
+          ],
+          "default": "none"
+        },
+        "key": {
+          "type": "string"
+        },
+        "iv": {
+          "type": "string"
+        },
+        "byteLength": {
+          "type": "integer",
+          "default": -1
+        },
+        "headerMagicCheck": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "MediaResource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "decrypt": {
+              "$ref": "#/$defs/MediaDecryptSpec"
+            }
+          }
+        }
+      ]
+    },
+    "SubtitleTrack": {
+      "type": "object",
+      "required": [
+        "label",
+        "url"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string",
+          "default": "zh"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "vtt",
+            "srt",
+            "ass"
+          ],
+          "default": "vtt"
+        }
+      }
+    },
+    "SniffSpec": {
+      "type": "object",
+      "required": [
+        "pageUrl"
+      ],
+      "properties": {
+        "pageUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "urlPattern": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "default": 15000
+        }
+      }
+    },
+    "PlayableStream": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "hls",
+                "mp4",
+                "dash",
+                "flv"
+              ],
+              "default": "auto"
+            },
+            "quality": {
+              "type": "string"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "subtitles": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SubtitleTrack"
+              }
+            },
+            "danmakuUrl": {
+              "type": "string"
+            },
+            "decrypt": {
+              "$ref": "#/$defs/MediaDecryptSpec"
+            },
+            "sniff": {
+              "$ref": "#/$defs/SniffSpec"
+            },
+            "ttlSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "alternatives": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlayableStream"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PageTarget": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "extra": {
+          "type": "object"
+        }
+      }
+    },
+    "FilterOption": {
+      "type": "object",
+      "required": [
+        "label",
+        "value"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "FilterGroup": {
+      "type": "object",
+      "required": [
+        "key",
+        "label",
+        "options"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterOption"
+          }
+        },
+        "defaultValue": {
+          "type": "string"
+        }
+      }
+    },
+    "CategoryTab": {
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/PageTarget"
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterGroup"
+          }
+        },
+        "layoutHint": {
+          "$ref": "#/$defs/LayoutHint"
+        }
+      }
+    },
+    "DanmakuItem": {
+      "type": "object",
+      "required": [
+        "timeSec",
+        "text"
+      ],
+      "properties": {
+        "timeSec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "colorHex": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#FFFFFF"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "scroll",
+            "top",
+            "bottom"
+          ],
+          "default": "scroll"
+        }
+      }
+    },
+    "MediaItem": {
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "cover": {
+          "$ref": "#/$defs/MediaResource"
+        },
+        "aspectRatio": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "badge": {
+          "type": "string"
+        },
+        "score": {
+          "type": "string"
+        },
+        "durationSec": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationText": {
+          "type": "string"
+        },
+        "likeCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/PageTarget"
+              }
+            ]
+          }
+        },
+        "creatorId": {
+          "type": "string"
+        },
+        "creatorName": {
+          "type": "string"
+        },
+        "creatorAvatar": {
+          "$ref": "#/$defs/MediaResource"
+        },
+        "hasCreatorPage": {
+          "type": "boolean"
+        },
+        "playStream": {
+          "$ref": "#/$defs/PlayableStream"
+        },
+        "detailTarget": {
+          "$ref": "#/$defs/PageTarget"
+        },
+        "nextTarget": {
+          "$ref": "#/$defs/PageTarget"
+        },
+        "canDownload": {
+          "type": "boolean"
+        },
+        "isShortVideo": {
+          "type": "boolean"
+        },
+        "extra": {
+          "type": "object"
+        }
+      }
+    },
+    "ContentSection": {
+      "type": "object",
+      "required": [
+        "id",
+        "items"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "layoutHint": {
+          "$ref": "#/$defs/LayoutHint"
+        },
+        "moreTarget": {
+          "$ref": "#/$defs/PageTarget"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MediaItem"
+          }
+        },
+        "cacheTtlSec": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "EpisodeItem": {
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "stream": {
+          "$ref": "#/$defs/PlayableStream"
+        },
+        "durationSec": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "PlayRoute": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "episodes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "episodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EpisodeItem"
+          }
+        }
+      }
+    },
+    "VideoDetail": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "routes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "cover": {
+          "$ref": "#/$defs/MediaResource"
+        },
+        "score": {
+          "type": "string"
+        },
+        "year": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "actors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "directors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "remarks": {
+          "type": "string"
+        },
+        "originName": {
+          "type": "string"
+        },
+        "originUrl": {
+          "type": "string"
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlayRoute"
+          }
+        },
+        "recommendations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MediaItem"
+          }
+        },
+        "danmakuUrl": {
+          "type": "string"
+        },
+        "danmaku": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DanmakuItem"
+          }
+        }
+      }
+    },
+    "CreatorProfile": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "avatar": {
+          "$ref": "#/$defs/MediaResource"
+        },
+        "bio": {
+          "type": "string"
+        },
+        "banner": {
+          "$ref": "#/$defs/MediaResource"
+        },
+        "videoCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "followerCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "followingCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "CatalogConfig": {
+      "type": "object",
+      "title": "Catalog 片单引擎配置",
+      "anyOf": [
+        {
+          "required": [
+            "tabs"
+          ],
+          "properties": {
+            "tabs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CategoryTab"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "sections"
+          ],
+          "properties": {
+            "sections": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ContentSection"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MediaItem"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "catalogUrl"
+          ],
+          "properties": {
+            "catalogUrl": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "m3uUrl"
+          ],
+          "properties": {
+            "m3uUrl": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ],
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CategoryTab"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContentSection"
+          }
+        },
+        "pages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "sections": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ContentSection"
+                }
+              },
+              "hasMore": {
+                "type": "boolean"
+              },
+              "nextPage": {
+                "type": "integer"
+              },
+              "filters": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/FilterGroup"
+                }
+              }
+            }
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MediaItem"
+          }
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/VideoDetail"
+          }
+        },
+        "creators": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CreatorProfile"
+          }
+        },
+        "danmaku": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/DanmakuItem"
+            }
+          }
+        },
+        "catalogUrl": {
+          "type": "string"
+        },
+        "m3uUrl": {
+          "type": "string"
+        }
+      }
+    },
+    "CmsConfig": {
+      "type": "object",
+      "title": "MacCMS v10 引擎配置",
+      "required": [
+        "apiBase"
+      ],
+      "properties": {
+        "apiBase": {
+          "type": "string",
+          "minLength": 1,
+          "description": "苹果 CMS v10 采集接口地址（例如 https://example-cms.org/api.php/provide/vod/）。"
+        },
+        "defaultParams": {
+          "type": "object",
+          "description": "默认附加查询参数（例如 ac=detail）。",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "searchSupport": {
+          "type": "boolean",
+          "default": true
+        },
+        "routeFilter": {
+          "type": "object",
+          "properties": {
+            "include": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "exclude": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "preferHls": {
+              "type": "boolean"
+            }
+          }
+        },
+        "userAgent": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000
+        }
+      }
+    },
+    "RuleSelectorSpec": {
+      "type": "object",
+      "description": "支持 css / jsonpath / regex 提取管线与解码处理器。",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "css",
+            "jsonpath",
+            "regex"
+          ]
+        },
+        "selector": {
+          "type": "string"
+        },
+        "attr": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "string"
+        },
+        "group": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "suffix": {
+          "type": "string"
+        },
+        "replace": {
+          "type": "object"
+        }
+      }
+    },
+    "RuleNodeSpec": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "GET",
+                "POST"
+              ],
+              "default": "GET"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "type": [
+                "string",
+                "object"
+              ]
+            },
+            "encoding": {
+              "type": "string",
+              "default": "utf-8"
+            }
+          }
+        },
+        "list": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/RuleSelectorSpec"
+            }
+          ]
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/RuleSelectorSpec"
+              }
+            ]
+          }
+        },
+        "decrypt": {
+          "$ref": "#/$defs/MediaDecryptSpec"
+        },
+        "layoutHint": {
+          "$ref": "#/$defs/LayoutHint"
+        }
+      }
+    },
+    "RuleConfig": {
+      "type": "object",
+      "title": "声明式 Rule 抓取引擎配置",
+      "anyOf": [
+        {
+          "required": [
+            "home"
+          ]
+        },
+        {
+          "required": [
+            "search"
+          ]
+        }
+      ],
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "home": {
+          "$ref": "#/$defs/RuleNodeSpec"
+        },
+        "category": {
+          "$ref": "#/$defs/RuleNodeSpec"
+        },
+        "search": {
+          "$ref": "#/$defs/RuleNodeSpec"
+        },
+        "detail": {
+          "$ref": "#/$defs/RuleNodeSpec"
+        },
+        "play": {
+          "$ref": "#/$defs/RuleNodeSpec"
+        },
+        "decryptPipeline": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+# 通用系统与编辑器忽略文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 密钥与环境变量（严禁提交到版本库）
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+key.properties
+
+# Dart 与 Flutter 构建缓存
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+**/build/
+**/.dart_tool/
+app/android/.gradle/
+app/android/local.properties
+app/ios/Pods/
+app/ios/.symlinks/
+app/ios/Flutter/Flutter.framework
+app/ios/Flutter/Flutter.podspec
+app/macos/Flutter/ephemeral/
+app/windows/flutter/ephemeral/
+
+# 前端构建与依赖目录
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.wrangler/
+web/public/sources/
+
+# 测试覆盖率产物
+coverage/
+**/coverage/

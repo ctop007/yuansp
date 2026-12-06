@@ -1,0 +1,15 @@
+name: ysp_protocol
+description: 猿视频 YSP-v2 开放源协议模型、SemVer 版本工具、结构化错误码与清单校验器（纯 Dart 实现）。
+version: 2.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  crypto: ^3.0.7
+  meta: ^1.16.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.8

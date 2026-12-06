@@ -1,0 +1,11 @@
+# 猿视频可选 GitHub 边缘加速 Worker 部署配置
+# 部署命令：npx wrangler deploy
+
+name = "yuansp-github-proxy"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+# 如需绑定自定义域名，可取消下方注释并修改为自己的域名
+# routes = [
+#   { pattern = "ghproxy.example.com/*", zone_name = "example.com" }
+# ]

@@ -1,0 +1,16 @@
+{
+  "name": "yuansp-web",
+  "private": true,
+  "version": "2.0.0",
+  "description": "猿视频（YuanSP）零后端开源官网、源商店浏览器与 YSP-v2 在线源工坊",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

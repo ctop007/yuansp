@@ -1,0 +1,1936 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart' as mk;
+import 'package:media_kit_video/media_kit_video.dart' as mkv;
+import 'package:screen_brightness/screen_brightness.dart';
+import 'package:volume_controller/volume_controller.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:ysp_engine/ysp_engine.dart';
+import 'package:ysp_protocol/ysp_protocol.dart';
+import 'package:ysp_proxy/ysp_proxy.dart';
+
+import '../../../core/providers/app_providers.dart';
+import '../../../core/settings/app_settings.dart';
+import 'danmaku_overlay.dart';
+import 'dlna_cast_sheet.dart';
+import 'player_settings_sheet.dart';
+
+/// 猿视频全能播放器状态控制器，封装 media_kit 实例与业务逻辑（跳过片头/片尾、本地缓存优先、定时关闭、反代解码）。
+class YspPlayerController extends ChangeNotifier {
+  YspPlayerController({
+    AppSettings? initialSettings,
+    this.onToast,
+    this.onEpisodeEndAutoNext,
+  }) {
+    if (initialSettings != null) {
+      _skipIntroSec = initialSettings.defaultSkipIntroSec;
+      _skipOutroSec = initialSettings.defaultSkipOutroSec;
+      _loopPlay = initialSettings.loopPlay;
+      _autoPlayNext = initialSettings.autoPlayNext;
+      _danmakuEnabled = initialSettings.danmakuEnabled;
+      _danmakuOpacity = initialSettings.danmakuOpacity;
+      _danmakuFontSize = initialSettings.danmakuFontSize;
+      _danmakuAreaRatio = initialSettings.danmakuAreaRatio;
+    }
+    _initEngine();
+  }
+
+  /// 触发轻提示回调。
+  void Function(String message)? onToast;
+
+  /// 当播放结束或触发跳过片尾时，请求切换下一集的回调。
+  VoidCallback? onEpisodeEndAutoNext;
+
+  mk.Player? _player;
+  mkv.VideoController? _videoController;
+  bool _engineReady = false;
+  bool _disposed = false;
+
+  final List<StreamSubscription<dynamic>> _subs = [];
+  Timer? _sleepTimer;
+
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  Duration _buffer = Duration.zero;
+  bool _playing = false;
+  bool _buffering = false;
+  bool _completed = false;
+  double _rate = 1.0;
+  double _playerVolume = 100.0;
+  bool _muted = false;
+  double _volumeBeforeMute = 100.0;
+
+  PlayerAspectMode _aspectMode = PlayerAspectMode.contain;
+  int _skipIntroSec = 0;
+  int _skipOutroSec = 0;
+  bool _loopPlay = false;
+  bool _autoPlayNext = true;
+  SleepTimerPreset _sleepPreset = SleepTimerPreset.off;
+  Duration? _sleepRemaining;
+
+  bool _danmakuEnabled = true;
+  double _danmakuOpacity = 0.85;
+  double _danmakuFontSize = 16.0;
+  double _danmakuAreaRatio = 0.5;
+  List<DanmakuItem> _danmakuItems = const [];
+
+  PlayableStream? _rootStream;
+  List<PlayableStream> _availableStreams = const [];
+  int _selectedStreamIndex = 0;
+  int _selectedSubtitleIndex = -1;
+  bool _usingLocalCache = false;
+  String? _errorMessage;
+
+  Duration? _pendingSeek;
+  bool _pendingSkipIntro = false;
+  bool _outroTriggeredForCurrent = false;
+  bool _completionNotified = false;
+
+  /// 原生视频控制器（供 Video 组件渲染）。
+  mkv.VideoController? get videoController => _videoController;
+
+  /// 内核是否成功初始化。
+  bool get isEngineReady => _engineReady;
+
+  /// 当前播放进度。
+  Duration get position => _position;
+
+  /// 视频总时长。
+  Duration get duration => _duration;
+
+  /// 已缓冲位置。
+  Duration get buffer => _buffer;
+
+  /// 是否处于播放状态。
+  bool get playing => _playing;
+
+  /// 是否正在缓冲加载。
+  bool get buffering => _buffering;
+
+  /// 当前是否播放完成。
+  bool get completed => _completed;
+
+  /// 当前倍速。
+  double get rate => _rate;
+
+  /// 播放器内部音量（0 ~ 100）。
+  double get playerVolume => _playerVolume;
+
+  /// 是否静音。
+  bool get muted => _muted;
+
+  /// 当前画面比例模式。
+  PlayerAspectMode get aspectMode => _aspectMode;
+
+  /// 跳过片头秒数。
+  int get skipIntroSec => _skipIntroSec;
+
+  /// 跳过片尾秒数。
+  int get skipOutroSec => _skipOutroSec;
+
+  /// 单集循环标志。
+  bool get loopPlay => _loopPlay;
+
+  /// 自动连播标志。
+  bool get autoPlayNext => _autoPlayNext;
+
+  /// 定时关闭预设。
+  SleepTimerPreset get sleepPreset => _sleepPreset;
+
+  /// 定时关闭剩余倒计时。
+  Duration? get sleepRemaining => _sleepRemaining;
+
+  /// 是否开启弹幕。
+  bool get danmakuEnabled => _danmakuEnabled;
+
+  /// 弹幕透明度。
+  double get danmakuOpacity => _danmakuOpacity;
+
+  /// 弹幕字号。
+  double get danmakuFontSize => _danmakuFontSize;
+
+  /// 弹幕占屏比例。
+  double get danmakuAreaRatio => _danmakuAreaRatio;
+
+  /// 当前装载的弹幕数据。
+  List<DanmakuItem> get danmakuItems => _danmakuItems;
+
+  /// 当前实际播放流。
+  PlayableStream? get activeStream {
+    if (_availableStreams.isEmpty) return _rootStream;
+    return _availableStreams[_selectedStreamIndex.clamp(0, _availableStreams.length - 1)];
+  }
+
+  /// 可选清晰度流列表。
+  List<PlayableStream> get availableStreams => _availableStreams;
+
+  /// 当前选中的清晰度索引。
+  int get selectedStreamIndex => _selectedStreamIndex;
+
+  /// 当前选中的字幕索引（-1 表示关闭）。
+  int get selectedSubtitleIndex => _selectedSubtitleIndex;
+
+  /// 是否命中本地离线缓存起播。
+  bool get usingLocalCache => _usingLocalCache;
+
+  /// 错误提示信息。
+  String? get errorMessage => _errorMessage;
+
+  void _initEngine() {
+    try {
+      final player = mk.Player(
+        configuration: const mk.PlayerConfiguration(title: 'YuanSP'),
+      );
+      final controller = mkv.VideoController(player);
+      _player = player;
+      _videoController = controller;
+      _engineReady = true;
+      _attachListeners(player);
+    } catch (e) {
+      // 在无原生 libmpv 的测试或受限环境下自动降级，避免页面崩溃
+      _engineReady = false;
+      _errorMessage = '播放器内核暂不可用（$e）';
+    }
+  }
+
+  void _attachListeners(mk.Player player) {
+    _subs.add(
+      player.stream.position.listen((pos) {
+        _position = pos;
+        _handlePositionAutomation(pos);
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.duration.listen((dur) {
+        _duration = dur;
+        _tryExecutePendingStartSeek();
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.buffer.listen((buf) {
+        _buffer = buf;
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.playing.listen((val) {
+        _playing = val;
+        _syncWakelock(val);
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.buffering.listen((val) {
+        _buffering = val;
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.completed.listen((val) {
+        _completed = val;
+        if (val && !_completionNotified) {
+          _completionNotified = true;
+          _handleMediaCompleted();
+        }
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.rate.listen((r) {
+        _rate = r;
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.volume.listen((v) {
+        _playerVolume = v;
+        _safeNotify();
+      }),
+    );
+    _subs.add(
+      player.stream.error.listen((err) {
+        if (err.trim().isNotEmpty) {
+          _errorMessage = err;
+          _safeNotify();
+        }
+      }),
+    );
+  }
+
+  void _syncWakelock(bool active) {
+    if (kIsWeb) return;
+    try {
+      if (active) {
+        WakelockPlus.enable();
+      } else {
+        WakelockPlus.disable();
+      }
+    } catch (_) {
+      // 忽略桌面或测试环境未实现常亮插件的异常
+    }
+  }
+
+  void _tryExecutePendingStartSeek() {
+    if (!_engineReady || _player == null) return;
+    if (_duration <= Duration.zero) return;
+
+    if (_pendingSeek != null) {
+      final target = _pendingSeek!;
+      _pendingSeek = null;
+      _pendingSkipIntro = false;
+      if (target < _duration - const Duration(seconds: 2)) {
+        _player!.seek(target);
+      }
+      return;
+    }
+
+    if (_pendingSkipIntro) {
+      _pendingSkipIntro = false;
+      if (_skipIntroSec > 0 && _duration.inSeconds > _skipIntroSec + 5) {
+        final target = Duration(seconds: _skipIntroSec);
+        _player!.seek(target);
+        onToast?.call('已自动跳过片头 $_skipIntroSec 秒');
+      }
+    }
+  }
+
+  void _handlePositionAutomation(Duration pos) {
+    if (_skipOutroSec <= 0 || _duration <= Duration.zero) return;
+    if (_outroTriggeredForCurrent || _loopPlay) return;
+    if (_duration.inSeconds <= _skipOutroSec + 10) return;
+
+    final remaining = _duration - pos;
+    if (remaining <= Duration(seconds: _skipOutroSec) &&
+        remaining > Duration.zero) {
+      _outroTriggeredForCurrent = true;
+      if (_sleepPreset == SleepTimerPreset.afterCurrent) {
+        pause();
+        _sleepPreset = SleepTimerPreset.off;
+        onToast?.call('定时关闭：已为您播完本集并暂停');
+        return;
+      }
+      if (_autoPlayNext && onEpisodeEndAutoNext != null) {
+        onToast?.call('即将跳过片尾，自动切换下一集');
+        onEpisodeEndAutoNext!.call();
+      }
+    }
+  }
+
+  void _handleMediaCompleted() {
+    if (_sleepPreset == SleepTimerPreset.afterCurrent) {
+      _sleepPreset = SleepTimerPreset.off;
+      onToast?.call('定时关闭：本集已播完');
+      return;
+    }
+    if (!_loopPlay &&
+        !_outroTriggeredForCurrent &&
+        _autoPlayNext &&
+        onEpisodeEndAutoNext != null) {
+      onEpisodeEndAutoNext!.call();
+    }
+  }
+
+  /// 打开并播放流媒体（自动校验离线缓存、反代解密与自定义请求头）。
+  Future<void> openStream(
+    PlayableStream stream, {
+    List<DanmakuItem> danmaku = const [],
+    int initialPositionMs = 0,
+    String? sourceId,
+    String? videoId,
+    String? episodeId,
+    bool preferOfflineCache = true,
+    LocalMediaProxyServer? proxyServer,
+    OfflineDownloadService? downloadService,
+    int streamIndex = 0,
+    bool autoPlay = true,
+  }) async {
+    _rootStream = stream;
+    _availableStreams = [stream, ...stream.alternatives];
+    _selectedStreamIndex =
+        streamIndex.clamp(0, _availableStreams.length - 1);
+    _selectedSubtitleIndex = -1;
+    _danmakuItems = danmaku;
+    _errorMessage = null;
+    _outroTriggeredForCurrent = false;
+    _completionNotified = false;
+    _usingLocalCache = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _buffer = Duration.zero;
+
+    if (initialPositionMs > 2000) {
+      _pendingSeek = Duration(milliseconds: initialPositionMs);
+      _pendingSkipIntro = false;
+    } else {
+      _pendingSeek = null;
+      _pendingSkipIntro = _skipIntroSec > 0;
+    }
+
+    final targetStream = activeStream ?? stream;
+    var playUrl = targetStream.url.trim();
+    var headers = Map<String, String>.from(targetStream.headers);
+
+    // 1. 若开启优先离线缓存，尝试命中已完成下载的本地媒体文件
+    if (preferOfflineCache &&
+        downloadService != null &&
+        sourceId != null &&
+        videoId != null) {
+      final cachedPath = downloadService.getCompletedLocalPath(
+        sourceId,
+        videoId,
+        episodeId: episodeId,
+      );
+      if (cachedPath != null && cachedPath.isNotEmpty) {
+        final fileExists = File(cachedPath).existsSync();
+        if (fileExists) {
+          playUrl = cachedPath;
+          headers = const {};
+          _usingLocalCache = true;
+        }
+      }
+    }
+
+    if (!_usingLocalCache && playUrl.isEmpty) {
+      _errorMessage = targetStream.needsSniff
+          ? '该剧集暂未解析出直链，正在等待网页嗅探规则返回地址'
+          : '该剧集未提供有效播放地址';
+      _safeNotify();
+      return;
+    }
+
+    // 2. 若需本地反代或分片解密，经由 LocalMediaProxyServer 转发
+    if (!_usingLocalCache &&
+        targetStream.decrypt != null &&
+        targetStream.decrypt!.isEnabled &&
+        proxyServer != null) {
+      if (!proxyServer.isRunning) {
+        try {
+          await proxyServer.start();
+        } catch (_) {}
+      }
+      playUrl = proxyServer.buildReverseProxyUrl(
+        playUrl,
+        headers: headers,
+        decrypt: targetStream.decrypt,
+      );
+      headers = const {};
+    }
+
+    _safeNotify();
+
+    if (!_engineReady || _player == null) return;
+
+    try {
+      await _player!.setPlaylistMode(
+        _loopPlay ? mk.PlaylistMode.single : mk.PlaylistMode.none,
+      );
+      await _player!.setRate(_rate);
+      await _player!.open(
+        mk.Media(
+          playUrl,
+          httpHeaders: headers.isEmpty ? null : headers,
+        ),
+        play: autoPlay,
+      );
+      // 若本地或远端流带有默认外挂字幕，自动加载首条字幕以提升观影体验
+      if (targetStream.subtitles.isNotEmpty) {
+        await selectSubtitle(0);
+      }
+    } catch (e) {
+      _errorMessage = '加载播放地址失败：$e';
+      _safeNotify();
+    }
+  }
+
+  /// 切换清晰度流并无缝保持当前播放位置。
+  Future<void> switchQuality(
+    int index, {
+    LocalMediaProxyServer? proxyServer,
+  }) async {
+    if (index < 0 || index >= _availableStreams.length) return;
+    if (index == _selectedStreamIndex) return;
+    final currentPos = _position;
+    final target = _availableStreams[index];
+    _selectedStreamIndex = index;
+    _errorMessage = null;
+    _pendingSeek = currentPos;
+    _pendingSkipIntro = false;
+    _usingLocalCache = false;
+    _safeNotify();
+
+    if (!_engineReady || _player == null) return;
+    var url = target.url.trim();
+    var headers = Map<String, String>.from(target.headers);
+    if (target.decrypt != null &&
+        target.decrypt!.isEnabled &&
+        proxyServer != null) {
+      if (!proxyServer.isRunning) {
+        try {
+          await proxyServer.start();
+        } catch (_) {}
+      }
+      url = proxyServer.buildReverseProxyUrl(
+        url,
+        headers: headers,
+        decrypt: target.decrypt,
+      );
+      headers = const {};
+    }
+    try {
+      await _player!.open(
+        mk.Media(url, httpHeaders: headers.isEmpty ? null : headers),
+        play: true,
+      );
+      onToast?.call('已切换画质：${target.quality ?? '线路 ${index + 1}'}');
+    } catch (e) {
+      _errorMessage = '切换清晰度失败：$e';
+      _safeNotify();
+    }
+  }
+
+  /// 切换外挂字幕轨道（-1 为关闭）。
+  Future<void> selectSubtitle(int index) async {
+    _selectedSubtitleIndex = index;
+    _safeNotify();
+    if (!_engineReady || _player == null) return;
+    try {
+      final subtitles = activeStream?.subtitles ?? const <SubtitleTrack>[];
+      if (index < 0 || index >= subtitles.length) {
+        await _player!.setSubtitleTrack(mk.SubtitleTrack.no());
+      } else {
+        final sub = subtitles[index];
+        await _player!.setSubtitleTrack(
+          mk.SubtitleTrack.uri(
+            sub.url,
+            title: sub.label,
+            language: sub.language,
+          ),
+        );
+      }
+    } catch (_) {
+      // 忽略部分编码器不支持动态挂字幕的异常
+    }
+  }
+
+  /// 播放或暂停。
+  Future<void> playOrPause() async {
+    if (!_engineReady || _player == null) return;
+    await _player!.playOrPause();
+  }
+
+  /// 恢复播放。
+  Future<void> play() async {
+    if (!_engineReady || _player == null) return;
+    await _player!.play();
+  }
+
+  /// 暂停播放。
+  Future<void> pause() async {
+    if (!_engineReady || _player == null) return;
+    await _player!.pause();
+  }
+
+  /// 跳转到指定时间位置。
+  Future<void> seek(Duration position) async {
+    final clamped = position < Duration.zero
+        ? Duration.zero
+        : (_duration > Duration.zero && position > _duration
+              ? _duration
+              : position);
+    _position = clamped;
+    _safeNotify();
+    if (!_engineReady || _player == null) return;
+    await _player!.seek(clamped);
+  }
+
+  /// 设置播放倍速。
+  Future<void> setRate(double rate) async {
+    final safe = rate.clamp(0.25, 5.0);
+    _rate = safe;
+    _safeNotify();
+    if (!_engineReady || _player == null) return;
+    await _player!.setRate(safe);
+  }
+
+  /// 设置播放器内部音量（0 ~ 100）。
+  Future<void> setVolume(double volume) async {
+    final safe = volume.clamp(0.0, 100.0);
+    _playerVolume = safe;
+    _muted = safe <= 0.1;
+    _safeNotify();
+    if (!_engineReady || _player == null) return;
+    await _player!.setVolume(safe);
+  }
+
+  /// 静音或恢复音量。
+  Future<void> toggleMute() async {
+    if (_muted) {
+      await setVolume(_volumeBeforeMute > 5 ? _volumeBeforeMute : 80.0);
+    } else {
+      _volumeBeforeMute = _playerVolume > 5 ? _playerVolume : 80.0;
+      await setVolume(0.0);
+    }
+  }
+
+  /// 设置画面比例模式。
+  void setAspectMode(PlayerAspectMode mode) {
+    _aspectMode = mode;
+    _safeNotify();
+  }
+
+  /// 设置跳过片头/片尾时长。
+  void setSkipTimes(int introSec, int outroSec) {
+    _skipIntroSec = introSec.clamp(0, 600);
+    _skipOutroSec = outroSec.clamp(0, 600);
+    _safeNotify();
+  }
+
+  /// 设置单集循环开关。
+  Future<void> setLoopPlay(bool loop) async {
+    _loopPlay = loop;
+    _safeNotify();
+    if (!_engineReady || _player == null) return;
+    await _player!.setPlaylistMode(
+      loop ? mk.PlaylistMode.single : mk.PlaylistMode.none,
+    );
+  }
+
+  /// 设置自动连播开关。
+  void setAutoPlayNext(bool enabled) {
+    _autoPlayNext = enabled;
+    _safeNotify();
+  }
+
+  /// 更新弹幕数据与渲染参数。
+  void updateDanmakuItems(List<DanmakuItem> items) {
+    _danmakuItems = items;
+    _safeNotify();
+  }
+
+  void updateDanmakuConfig({
+    bool? enabled,
+    double? opacity,
+    double? fontSize,
+    double? areaRatio,
+  }) {
+    if (enabled != null) _danmakuEnabled = enabled;
+    if (opacity != null) _danmakuOpacity = opacity;
+    if (fontSize != null) _danmakuFontSize = fontSize;
+    if (areaRatio != null) _danmakuAreaRatio = areaRatio;
+    _safeNotify();
+  }
+
+  /// 配置定时关闭。
+  void setSleepTimer(SleepTimerPreset preset) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepPreset = preset;
+
+    if (preset.minutes <= 0) {
+      _sleepRemaining = null;
+      _safeNotify();
+      return;
+    }
+
+    _sleepRemaining = Duration(minutes: preset.minutes);
+    _safeNotify();
+
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      final next = (_sleepRemaining ?? Duration.zero) - const Duration(seconds: 1);
+      if (next <= Duration.zero) {
+        timer.cancel();
+        _sleepPreset = SleepTimerPreset.off;
+        _sleepRemaining = null;
+        pause();
+        onToast?.call('定时关闭时间已到，已自动暂停播放');
+        _safeNotify();
+      } else {
+        _sleepRemaining = next;
+        _safeNotify();
+      }
+    });
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _sleepTimer?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    _syncWakelock(false);
+    _player?.dispose();
+    super.dispose();
+  }
+}
+
+/// 播放器当前手势拖动 HUD 提示类型。
+enum _GestureHudType { none, brightness, volume, seek, speed }
+
+/// 商业级全能播放器渲染与交互容器（内置完整手势、桌面键盘快捷键、弹幕层、全屏切换、设置弹窗与投屏入口）。
+class YspPlayerSurface extends ConsumerStatefulWidget {
+  const YspPlayerSurface({
+    super.key,
+    required this.controller,
+    required this.title,
+    this.subtitle,
+    this.isFullscreen = false,
+    this.showBackButton = true,
+    this.showFullscreenButton = true,
+    this.immersiveOnly = false,
+    this.onBack,
+    this.onNextEpisode,
+    this.hasNextEpisode = false,
+    this.onOpenEpisodeDrawer,
+    this.onRequestRetry,
+  });
+
+  /// 外部托管的播放器控制器（进入全屏模态层时共享同一实例不断流）。
+  final YspPlayerController controller;
+
+  /// 当前视频标题。
+  final String title;
+
+  /// 当前剧集或来源副标题。
+  final String? subtitle;
+
+  /// 是否当前处于全屏路由态。
+  final bool isFullscreen;
+
+  /// 是否在左上角显示返回按钮。
+  final bool showBackButton;
+
+  /// 是否显示全屏切换按钮。
+  final bool showFullscreenButton;
+
+  /// 是否精简为纯净播放面板（短视频流自管交互控件时设为 true）。
+  final bool immersiveOnly;
+
+  /// 自定义返回逻辑（默认 pop 当前页或退出全屏）。
+  final VoidCallback? onBack;
+
+  /// 下一集切换回调。
+  final VoidCallback? onNextEpisode;
+
+  /// 是否存在下一集。
+  final bool hasNextEpisode;
+
+  /// 全屏时可选呼出选集列表回调。
+  final VoidCallback? onOpenEpisodeDrawer;
+
+  /// 出错时点击重试回调。
+  final VoidCallback? onRequestRetry;
+
+  @override
+  ConsumerState<YspPlayerSurface> createState() => _YspPlayerSurfaceState();
+}
+
+class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'YspPlayerFocus');
+
+  bool _controlsVisible = true;
+  bool _locked = false;
+  Timer? _hideTimer;
+  Timer? _toastTimer;
+  String? _toastText;
+
+  // 手势状态字段
+  _GestureHudType _hudType = _GestureHudType.none;
+  double _hudValue = 0.0; // 0~1 用于亮度/音量
+  Duration _seekPreviewPos = Duration.zero;
+  Duration _seekStartPos = Duration.zero;
+  double _seekAccumulatedDx = 0.0;
+  double _gestureStartBrightness = 0.6;
+  double _gestureStartVolume = 0.6;
+  double _simulatedBrightnessMask = 0.0; // 桌面无硬件亮度调节时的视觉降级遮罩
+  bool _brightnessModified = false;
+
+  // 长按倍速状态
+  bool _isLongPressSpeeding = false;
+  double _rateBeforeLongPress = 1.0;
+
+  // 双击视觉反馈动画状态
+  IconData? _centerFeedbackIcon;
+  Timer? _centerFeedbackTimer;
+
+  // 进度条拖拽临时状态
+  bool _isDraggingSlider = false;
+  double _draggingSliderMs = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerUpdated);
+    widget.controller.onToast = _showToast;
+    _restartHideTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant YspPlayerSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerUpdated);
+      widget.controller.addListener(_onControllerUpdated);
+      widget.controller.onToast = _showToast;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerUpdated);
+    _hideTimer?.cancel();
+    _toastTimer?.cancel();
+    _centerFeedbackTimer?.cancel();
+    _focusNode.dispose();
+    if (_brightnessModified && !kIsWeb) {
+      try {
+        ScreenBrightness.instance.resetApplicationScreenBrightness();
+      } catch (_) {}
+    }
+    super.dispose();
+  }
+
+  void _onControllerUpdated() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _showToast(String message) {
+    if (!mounted) return;
+    _toastTimer?.cancel();
+    setState(() => _toastText = message);
+    _toastTimer = Timer(const Duration(milliseconds: 2400), () {
+      if (mounted) {
+        setState(() => _toastText = null);
+      }
+    });
+  }
+
+  void _showCenterFeedback(IconData icon) {
+    _centerFeedbackTimer?.cancel();
+    setState(() => _centerFeedbackIcon = icon);
+    _centerFeedbackTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) {
+        setState(() => _centerFeedbackIcon = null);
+      }
+    });
+  }
+
+  void _restartHideTimer() {
+    _hideTimer?.cancel();
+    if (!_controlsVisible) return;
+    _hideTimer = Timer(const Duration(milliseconds: 3500), () {
+      if (mounted && widget.controller.playing && !_isDraggingSlider) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _toggleControls() {
+    setState(() => _controlsVisible = !_controlsVisible);
+    if (_controlsVisible) {
+      _restartHideTimer();
+    }
+  }
+
+  Future<void> _togglePlayPause() async {
+    final wasPlaying = widget.controller.playing;
+    await widget.controller.playOrPause();
+    _showCenterFeedback(
+      wasPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+    );
+    _restartHideTimer();
+  }
+
+  // ==================== 手势交互逻辑 ====================
+
+  void _onLongPressStart(LongPressStartDetails details) {
+    if (_locked || widget.immersiveOnly) return;
+    final settings = ref.read(appSettingsProvider).value ?? const AppSettings();
+    _rateBeforeLongPress = widget.controller.rate;
+    _isLongPressSpeeding = true;
+    widget.controller.setRate(settings.longPressSpeed);
+    setState(() {
+      _hudType = _GestureHudType.speed;
+      _hudValue = settings.longPressSpeed;
+    });
+  }
+
+  void _onLongPressEnd() {
+    if (!_isLongPressSpeeding) return;
+    _isLongPressSpeeding = false;
+    widget.controller.setRate(_rateBeforeLongPress);
+    setState(() {
+      if (_hudType == _GestureHudType.speed) {
+        _hudType = _GestureHudType.none;
+      }
+    });
+  }
+
+  Future<void> _onVerticalDragStart(
+    DragStartDetails details,
+    double boxWidth,
+  ) async {
+    if (_locked || widget.immersiveOnly) return;
+    final isLeft = details.localPosition.dx < boxWidth * 0.5;
+    if (isLeft) {
+      double currentB = 0.6;
+      try {
+        if (!kIsWeb) {
+          currentB = await ScreenBrightness.instance.application;
+        }
+      } catch (_) {
+        currentB = (1.0 - _simulatedBrightnessMask).clamp(0.1, 1.0);
+      }
+      _gestureStartBrightness = currentB.clamp(0.0, 1.0);
+      if (mounted) {
+        setState(() {
+          _hudType = _GestureHudType.brightness;
+          _hudValue = _gestureStartBrightness;
+        });
+      }
+    } else {
+      double currentV = widget.controller.playerVolume / 100.0;
+      try {
+        if (!kIsWeb) {
+          currentV = await VolumeController.instance.getVolume();
+        }
+      } catch (_) {
+        currentV = (widget.controller.playerVolume / 100.0).clamp(0.0, 1.0);
+      }
+      _gestureStartVolume = currentV.clamp(0.0, 1.0);
+      if (mounted) {
+        setState(() {
+          _hudType = _GestureHudType.volume;
+          _hudValue = _gestureStartVolume;
+        });
+      }
+    }
+  }
+
+  Future<void> _onVerticalDragUpdate(
+    DragUpdateDetails details,
+    double boxHeight,
+  ) async {
+    if (_locked || widget.immersiveOnly) return;
+    if (_hudType != _GestureHudType.brightness &&
+        _hudType != _GestureHudType.volume) {
+      return;
+    }
+    final deltaFraction = -(details.delta.dy) / (boxHeight * 0.65);
+
+    if (_hudType == _GestureHudType.brightness) {
+      _gestureStartBrightness =
+          (_gestureStartBrightness + deltaFraction).clamp(0.02, 1.0);
+      setState(() => _hudValue = _gestureStartBrightness);
+      try {
+        if (!kIsWeb) {
+          await ScreenBrightness.instance
+              .setApplicationScreenBrightness(_gestureStartBrightness);
+          _brightnessModified = true;
+        }
+      } catch (_) {
+        // 桌面端不支持系统屏幕亮度插件时，使用安全的画面压暗遮罩模拟亮度调节
+        setState(() {
+          _simulatedBrightnessMask = (1.0 - _gestureStartBrightness) * 0.72;
+        });
+      }
+    } else if (_hudType == _GestureHudType.volume) {
+      _gestureStartVolume =
+          (_gestureStartVolume + deltaFraction).clamp(0.0, 1.0);
+      setState(() => _hudValue = _gestureStartVolume);
+      try {
+        if (!kIsWeb) {
+          VolumeController.instance.showSystemUI = false;
+          await VolumeController.instance.setVolume(_gestureStartVolume);
+        } else {
+          await widget.controller.setVolume(_gestureStartVolume * 100.0);
+        }
+      } catch (_) {
+        await widget.controller.setVolume(_gestureStartVolume * 100.0);
+      }
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    if (_hudType == _GestureHudType.brightness ||
+        _hudType == _GestureHudType.volume) {
+      setState(() => _hudType = _GestureHudType.none);
+    }
+  }
+
+  void _onHorizontalDragStart(DragStartDetails details) {
+    if (_locked || widget.immersiveOnly) return;
+    final settings = ref.read(appSettingsProvider).value ?? const AppSettings();
+    if (!widget.isFullscreen && !settings.enablePortraitSwipeSeek) return;
+    if (widget.controller.duration <= Duration.zero) return;
+
+    _seekStartPos = widget.controller.position;
+    _seekPreviewPos = _seekStartPos;
+    _seekAccumulatedDx = 0.0;
+    setState(() => _hudType = _GestureHudType.seek);
+  }
+
+  void _onHorizontalDragUpdate(DragUpdateDetails details, double boxWidth) {
+    if (_hudType != _GestureHudType.seek) return;
+    final settings = ref.read(appSettingsProvider).value ?? const AppSettings();
+    _seekAccumulatedDx += details.delta.dx;
+    final spanSec = settings.swipeSeekSensitivitySec.toDouble();
+    final deltaSec = (_seekAccumulatedDx / boxWidth) * spanSec;
+    final targetMs = (_seekStartPos.inMilliseconds + (deltaSec * 1000).round())
+        .clamp(0, widget.controller.duration.inMilliseconds);
+    setState(() {
+      _seekPreviewPos = Duration(milliseconds: targetMs);
+    });
+  }
+
+  void _onHorizontalDragEnd(DragEndDetails details) {
+    if (_hudType != _GestureHudType.seek) return;
+    final target = _seekPreviewPos;
+    setState(() => _hudType = _GestureHudType.none);
+    widget.controller.seek(target);
+    _restartHideTimer();
+  }
+
+  // ==================== 桌面键盘快捷键 ====================
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.space) {
+      _togglePlayPause();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      final target =
+          widget.controller.position - const Duration(seconds: 10);
+      widget.controller.seek(target);
+      _showToast('快退 10 秒');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      final target =
+          widget.controller.position + const Duration(seconds: 10);
+      widget.controller.seek(target);
+      _showToast('快进 10 秒');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final next = (widget.controller.playerVolume + 5).clamp(0.0, 100.0);
+      widget.controller.setVolume(next);
+      _showToast('音量 ${next.round()}%');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      final next = (widget.controller.playerVolume - 5).clamp(0.0, 100.0);
+      widget.controller.setVolume(next);
+      _showToast('音量 ${next.round()}%');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyM) {
+      widget.controller.toggleMute();
+      _showToast(widget.controller.muted ? '已静音' : '已恢复音量');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      _toggleFullscreen();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape && widget.isFullscreen) {
+      _exitFullscreen();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  // ==================== 全屏与弹窗控制 ====================
+
+  Future<void> _toggleFullscreen() async {
+    if (widget.isFullscreen) {
+      _exitFullscreen();
+    } else {
+      await _enterFullscreen();
+    }
+  }
+
+  Future<void> _enterFullscreen() async {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      try {
+        await SystemChrome.setPreferredOrientations([
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+        await SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.immersiveSticky,
+        );
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      PageRouteBuilder<void>(
+        opaque: true,
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 180),
+        pageBuilder: (ctx, animation, secondaryAnimation) {
+          return Scaffold(
+            backgroundColor: Colors.black,
+            body: YspPlayerSurface(
+              controller: widget.controller,
+              title: widget.title,
+              subtitle: widget.subtitle,
+              isFullscreen: true,
+              showBackButton: true,
+              showFullscreenButton: true,
+              onNextEpisode: widget.onNextEpisode,
+              hasNextEpisode: widget.hasNextEpisode,
+              onOpenEpisodeDrawer: widget.onOpenEpisodeDrawer,
+              onRequestRetry: widget.onRequestRetry,
+            ),
+          );
+        },
+      ),
+    );
+
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      try {
+        await SystemChrome.setPreferredOrientations([
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.portraitDown,
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      } catch (_) {}
+    }
+  }
+
+  void _exitFullscreen() {
+    if (widget.onBack != null) {
+      widget.onBack!();
+    } else {
+      Navigator.of(context, rootNavigator: true).maybePop();
+    }
+  }
+
+  void _openSettingsSheet() {
+    _restartHideTimer();
+    final ctrl = widget.controller;
+    final proxy = ref.read(mediaProxyProvider);
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => PlayerSettingsSheet(
+        initial: PlayerSettingsData(
+          playbackSpeed: ctrl.rate,
+          aspectMode: ctrl.aspectMode,
+          skipIntroSec: ctrl.skipIntroSec,
+          skipOutroSec: ctrl.skipOutroSec,
+          loopPlay: ctrl.loopPlay,
+          autoPlayNext: ctrl.autoPlayNext,
+          sleepTimer: ctrl.sleepPreset,
+          danmakuEnabled: ctrl.danmakuEnabled,
+          danmakuOpacity: ctrl.danmakuOpacity,
+          danmakuFontSize: ctrl.danmakuFontSize,
+          danmakuAreaRatio: ctrl.danmakuAreaRatio,
+          availableStreams: ctrl.availableStreams,
+          selectedStreamIndex: ctrl.selectedStreamIndex,
+          selectedSubtitleIndex: ctrl.selectedSubtitleIndex,
+        ),
+        onSpeedChanged: ctrl.setRate,
+        onAspectChanged: ctrl.setAspectMode,
+        onSkipTimesChanged: ctrl.setSkipTimes,
+        onLoopChanged: ctrl.setLoopPlay,
+        onAutoNextChanged: ctrl.setAutoPlayNext,
+        onSleepTimerChanged: ctrl.setSleepTimer,
+        onDanmakuChanged: ({enabled, opacity, fontSize, areaRatio}) {
+          ctrl.updateDanmakuConfig(
+            enabled: enabled,
+            opacity: opacity,
+            fontSize: fontSize,
+            areaRatio: areaRatio,
+          );
+        },
+        onStreamSelected: (idx) => ctrl.switchQuality(idx, proxyServer: proxy),
+        onSubtitleSelected: ctrl.selectSubtitle,
+        onSaveSkipAsDefault: (intro, outro) {
+          ref.read(appSettingsProvider.notifier).updateSettings(
+                (s) => s.copyWith(
+                  defaultSkipIntroSec: intro,
+                  defaultSkipOutroSec: outro,
+                ),
+              );
+        },
+      ),
+    );
+  }
+
+  void _openCastSheet() {
+    final stream = widget.controller.activeStream;
+    if (stream == null || stream.url.isEmpty) {
+      _showToast('当前暂无可供投屏的媒体流地址');
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => DlnaCastSheet(
+        stream: stream,
+        title: widget.subtitle != null && widget.subtitle!.isNotEmpty
+            ? '${widget.title} - ${widget.subtitle}'
+            : widget.title,
+        currentPosition: widget.controller.position,
+        totalDuration: widget.controller.duration,
+      ),
+    );
+  }
+
+  String _formatDuration(Duration d) {
+    final totalSec = d.inSeconds;
+    final h = totalSec ~/ 3600;
+    final m = (totalSec % 3600) ~/ 60;
+    final s = totalSec % 60;
+    if (h > 0) {
+      return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: widget.isFullscreen,
+      onKeyEvent: _handleKeyEvent,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final boxW = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : MediaQuery.of(context).size.width;
+          final boxH = constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : 240.0;
+
+          return MouseRegion(
+            onHover: (_) {
+              if (!widget.immersiveOnly && !_controlsVisible) {
+                setState(() => _controlsVisible = true);
+              }
+              _restartHideTimer();
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.immersiveOnly
+                  ? _togglePlayPause
+                  : () {
+                      _focusNode.requestFocus();
+                      _toggleControls();
+                    },
+              onDoubleTap: widget.immersiveOnly || _locked
+                  ? null
+                  : _togglePlayPause,
+              onLongPressStart: _onLongPressStart,
+              onLongPressEnd: (_) => _onLongPressEnd(),
+              onLongPressCancel: _onLongPressEnd,
+              onVerticalDragStart: (d) => _onVerticalDragStart(d, boxW),
+              onVerticalDragUpdate: (d) => _onVerticalDragUpdate(d, boxH),
+              onVerticalDragEnd: _onVerticalDragEnd,
+              onHorizontalDragStart: _onHorizontalDragStart,
+              onHorizontalDragUpdate: (d) => _onHorizontalDragUpdate(d, boxW),
+              onHorizontalDragEnd: _onHorizontalDragEnd,
+              child: Container(
+                color: Colors.black,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 1. 视频底层画布
+                    _buildVideoCanvas(ctrl),
+
+                    // 2. 模拟亮度调节护眼遮罩
+                    if (_simulatedBrightnessMask > 0.01)
+                      IgnorePointer(
+                        child: Container(
+                          color: Colors.black
+                              .withValues(alpha: _simulatedBrightnessMask),
+                        ),
+                      ),
+
+                    // 3. 弹幕渲染层
+                    DanmakuOverlay(
+                      items: ctrl.danmakuItems,
+                      position: ctrl.position,
+                      isPlaying: ctrl.playing,
+                      playbackRate: ctrl.rate,
+                      enabled: ctrl.danmakuEnabled,
+                      opacity: ctrl.danmakuOpacity,
+                      fontSize: ctrl.danmakuFontSize,
+                      areaRatio: ctrl.danmakuAreaRatio,
+                    ),
+
+                    // 4. 缓冲加载指示器
+                    if (ctrl.buffering && ctrl.errorMessage == null)
+                      const Center(
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+
+                    // 5. 错误/降级覆盖层
+                    if (ctrl.errorMessage != null) _buildErrorOverlay(ctrl),
+
+                    // 6. 离线缓存极速起播微章
+                    if (ctrl.usingLocalCache && !widget.immersiveOnly)
+                      Positioned(
+                        left: 14,
+                        top: _controlsVisible ? 52 : 12,
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.green.shade700.withValues(alpha: 0.85),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.offline_pin_rounded,
+                                  color: Colors.white,
+                                  size: 13,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  '本地离线播放',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // 7. 居中双击暂停/播放反馈图标
+                    if (_centerFeedbackIcon != null)
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            _centerFeedbackIcon,
+                            color: Colors.white,
+                            size: 40,
+                          ),
+                        ),
+                      ),
+
+                    // 8. 手势 HUD（亮度 / 音量 / 进度预览 / 长按倍速）
+                    if (_hudType != _GestureHudType.none) _buildGestureHud(ctrl),
+
+                    // 9. 轻提示 Toast 胶囊
+                    if (_toastText != null)
+                      Positioned(
+                        left: 24,
+                        bottom: widget.immersiveOnly ? 96 : 64,
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              _toastText!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // 10. 标准控制层
+                    if (!widget.immersiveOnly && _controlsVisible)
+                      _buildControlsOverlay(ctrl),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildVideoCanvas(YspPlayerController ctrl) {
+    if (!ctrl.isEngineReady || ctrl.videoController == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.smart_display_outlined,
+                color: Colors.white54,
+                size: 48,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                ctrl.activeStream?.url.isNotEmpty == true
+                    ? '播放器内核准备中或未绑定原生渲染库'
+                    : '准备播放视频流',
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final BoxFit boxFit;
+    double? forcedRatio;
+    switch (ctrl.aspectMode) {
+      case PlayerAspectMode.contain:
+        boxFit = BoxFit.contain;
+      case PlayerAspectMode.cover:
+        boxFit = BoxFit.cover;
+      case PlayerAspectMode.fill:
+        boxFit = BoxFit.fill;
+      case PlayerAspectMode.ratio16x9:
+        boxFit = BoxFit.fill;
+        forcedRatio = 16 / 9;
+      case PlayerAspectMode.ratio4x3:
+        boxFit = BoxFit.fill;
+        forcedRatio = 4 / 3;
+    }
+
+    final videoWidget = mkv.Video(
+      controller: ctrl.videoController!,
+      fit: boxFit,
+      fill: Colors.black,
+      controls: mkv.NoVideoControls,
+      wakelock: false,
+      pauseUponEnteringBackgroundMode: true,
+      resumeUponEnteringForegroundMode: false,
+    );
+
+    if (forcedRatio != null) {
+      return Center(
+        child: AspectRatio(aspectRatio: forcedRatio, child: videoWidget),
+      );
+    }
+    return videoWidget;
+  }
+
+  Widget _buildErrorOverlay(YspPlayerController ctrl) {
+    return Container(
+      color: Colors.black.withValues(alpha: 0.72),
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      alignment: Alignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.error_outline_rounded,
+            color: Colors.amberAccent,
+            size: 42,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            ctrl.errorMessage ?? '播放失败',
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            textAlign: TextAlign.center,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (widget.onRequestRetry != null) ...[
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: widget.onRequestRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('重新加载'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGestureHud(YspPlayerController ctrl) {
+    if (_hudType == _GestureHudType.speed) {
+      return Positioned(
+        top: 24,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.75),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.5)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.fast_forward_rounded,
+                  color: Colors.amberAccent,
+                  size: 18,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${_hudValue.toStringAsFixed(1)}x 倍速快进中',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_hudType == _GestureHudType.seek) {
+      final diffSec =
+          (_seekPreviewPos.inSeconds - _seekStartPos.inSeconds);
+      final diffText = diffSec >= 0 ? '+${diffSec}s' : '${diffSec}s';
+      return Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.75),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '${_formatDuration(_seekPreviewPos)} / ${_formatDuration(ctrl.duration)}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                diffText,
+                style: const TextStyle(
+                  color: Colors.lightBlueAccent,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final isBrightness = _hudType == _GestureHudType.brightness;
+    return Center(
+      child: Container(
+        width: 170,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isBrightness
+                  ? Icons.wb_sunny_rounded
+                  : (_hudValue < 0.02
+                        ? Icons.volume_off_rounded
+                        : Icons.volume_up_rounded),
+              color: Colors.white,
+              size: 28,
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: _hudValue.clamp(0.0, 1.0),
+                minHeight: 5,
+                backgroundColor: Colors.white24,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${isBrightness ? '亮度' : '音量'} ${(_hudValue * 100).round()}%',
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildControlsOverlay(YspPlayerController ctrl) {
+    if (_locked) {
+      return Stack(
+        children: [
+          Positioned(
+            left: 16,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: IconButton.filled(
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black.withValues(alpha: 0.65),
+                  foregroundColor: Colors.white,
+                ),
+                tooltip: '解锁屏幕',
+                onPressed: () {
+                  setState(() => _locked = false);
+                  _restartHideTimer();
+                },
+                icon: const Icon(Icons.lock_open_rounded),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final totalMs = ctrl.duration.inMilliseconds.toDouble();
+    final safeTotalMs = totalMs > 0 ? totalMs : 1.0;
+    final currentMs = _isDraggingSlider
+        ? _draggingSliderMs
+        : ctrl.position.inMilliseconds.toDouble().clamp(0.0, safeTotalMs);
+    final bufferFraction =
+        (ctrl.buffer.inMilliseconds / safeTotalMs).clamp(0.0, 1.0);
+
+    return SafeArea(
+      top: widget.isFullscreen,
+      bottom: widget.isFullscreen,
+      child: Column(
+        children: [
+          // 顶部渐变控制栏
+          Container(
+            padding: const EdgeInsets.fromLTRB(6, 4, 8, 12),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xB8000000), Color(0x00000000)],
+              ),
+            ),
+            child: Row(
+              children: [
+                if (widget.showBackButton)
+                  IconButton(
+                    tooltip: widget.isFullscreen ? '退出全屏' : '返回',
+                    color: Colors.white,
+                    onPressed: widget.isFullscreen
+                        ? _exitFullscreen
+                        : (widget.onBack ??
+                              () => Navigator.of(context).maybePop()),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (widget.subtitle != null &&
+                          widget.subtitle!.isNotEmpty)
+                        Text(
+                          widget.subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (ctrl.sleepRemaining != null)
+                  Container(
+                    margin: const EdgeInsets.only(right: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black45,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '${ctrl.sleepRemaining!.inMinutes + 1}分后关',
+                      style: const TextStyle(
+                        color: Colors.amberAccent,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: ctrl.danmakuEnabled ? '关闭弹幕' : '开启弹幕',
+                  color: ctrl.danmakuEnabled ? Colors.lightBlueAccent : Colors.white70,
+                  onPressed: () {
+                    ctrl.updateDanmakuConfig(enabled: !ctrl.danmakuEnabled);
+                    _restartHideTimer();
+                  },
+                  icon: Icon(
+                    ctrl.danmakuEnabled
+                        ? Icons.subtitles_rounded
+                        : Icons.subtitles_off_outlined,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'DLNA 投屏',
+                  color: Colors.white,
+                  onPressed: _openCastSheet,
+                  icon: const Icon(Icons.cast_rounded),
+                ),
+                IconButton(
+                  tooltip: '播放设置',
+                  color: Colors.white,
+                  onPressed: _openSettingsSheet,
+                  icon: const Icon(Icons.more_vert_rounded),
+                ),
+              ],
+            ),
+          ),
+
+          // 中间区域（全屏提供快捷锁屏按钮）
+          Expanded(
+            child: Stack(
+              children: [
+                if (widget.isFullscreen)
+                  Positioned(
+                    left: 12,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton(
+                        tooltip: '锁定手势',
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black45,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => setState(() => _locked = true),
+                        icon: const Icon(Icons.lock_outline_rounded),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          // 底部渐变进度与控制栏
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.bottomCenter,
+                end: Alignment.topCenter,
+                colors: [Color(0xC8000000), Color(0x00000000)],
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 双层进度条（底缓冲轨道 + 可拖动滑块）
+                SizedBox(
+                  height: 28,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LinearProgressIndicator(
+                            value: bufferFraction,
+                            minHeight: 3,
+                            backgroundColor: Colors.white24,
+                            color: Colors.white54,
+                          ),
+                        ),
+                      ),
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 3,
+                          thumbShape: const RoundSliderThumbShape(
+                            enabledThumbRadius: 6,
+                          ),
+                          overlayShape: const RoundSliderOverlayShape(
+                            overlayRadius: 14,
+                          ),
+                          activeTrackColor: Theme.of(context).colorScheme.primary,
+                          inactiveTrackColor: Colors.transparent,
+                          thumbColor: Colors.white,
+                        ),
+                        child: Slider(
+                          value: currentMs,
+                          min: 0.0,
+                          max: safeTotalMs,
+                          onChangeStart: (v) {
+                            _hideTimer?.cancel();
+                            setState(() {
+                              _isDraggingSlider = true;
+                              _draggingSliderMs = v;
+                            });
+                          },
+                          onChanged: (v) {
+                            setState(() => _draggingSliderMs = v);
+                          },
+                          onChangeEnd: (v) {
+                            setState(() => _isDraggingSlider = false);
+                            ctrl.seek(Duration(milliseconds: v.round()));
+                            _restartHideTimer();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: ctrl.playing ? '暂停' : '播放',
+                      color: Colors.white,
+                      onPressed: _togglePlayPause,
+                      icon: Icon(
+                        ctrl.playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 26,
+                      ),
+                    ),
+                    if (widget.hasNextEpisode && widget.onNextEpisode != null)
+                      IconButton(
+                        tooltip: '下一集',
+                        color: Colors.white,
+                        onPressed: widget.onNextEpisode,
+                        icon: const Icon(Icons.skip_next_rounded),
+                      ),
+                    Text(
+                      '${_formatDuration(Duration(milliseconds: currentMs.round()))} / ${_formatDuration(ctrl.duration)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(44, 32),
+                      ),
+                      onPressed: _openSettingsSheet,
+                      child: Text(
+                        ctrl.rate == 1.0 ? '倍速' : '${ctrl.rate}x',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    if (ctrl.availableStreams.length > 1)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(44, 32),
+                        ),
+                        onPressed: _openSettingsSheet,
+                        child: Text(
+                          ctrl.activeStream?.quality ?? '清晰度',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    if (widget.isFullscreen &&
+                        widget.onOpenEpisodeDrawer != null)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(44, 32),
+                        ),
+                        onPressed: widget.onOpenEpisodeDrawer,
+                        child: const Text('选集', style: TextStyle(fontSize: 12)),
+                      ),
+                    if (widget.showFullscreenButton)
+                      IconButton(
+                        tooltip: widget.isFullscreen ? '退出全屏' : '全屏播放',
+                        color: Colors.white,
+                        onPressed: _toggleFullscreen,
+                        icon: Icon(
+                          widget.isFullscreen
+                              ? Icons.fullscreen_exit_rounded
+                              : Icons.fullscreen_rounded,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

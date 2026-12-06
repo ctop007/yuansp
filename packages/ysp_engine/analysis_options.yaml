@@ -1,0 +1,8 @@
+# 静态代码分析规则配置
+include: package:lints/recommended.yaml
+
+linter:
+  rules:
+    prefer_const_constructors: true
+    prefer_final_locals: true
+    avoid_print: true

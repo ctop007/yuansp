@@ -1,0 +1,62 @@
+# 静态前端与源仓库索引自动部署到 GitHub Pages
+name: Deploy Pages
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'web/**'
+      - 'sources/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建静态站点与源商店索引
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 校验源仓库并生成最新索引
+        working-directory: sources
+        run: node tools/build_registry.mjs
+
+      - name: 构建 Web 前端并同步源仓库静态文件
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build
+          mkdir -p dist/sources
+          cp -r ../sources/registry ../sources/demos ../sources/schema dist/sources/
+
+      - name: 上传 Pages 构建包
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    name: 部署到 GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 执行部署
+        id: deployment
+        uses: actions/deploy-pages@v4

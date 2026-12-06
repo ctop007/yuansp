@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yuansp.github.io/schemas/repository.schema.json",
+  "title": "猿视频 YSP-v2 源仓库索引清单（RepositoryManifest）",
+  "description": "定义托管在 GitHub 或静态站点上的开源视频源仓库索引文件（registry/index.json）格式。",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "sources"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "string",
+      "title": "仓库唯一标识",
+      "description": "源仓库全局唯一标识符，建议使用反向域名或组织名格式。",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "title": "仓库展示名称",
+      "description": "展示在源商店顶部订阅列表中的仓库名称。",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "title": "仓库说明",
+      "description": "对仓库维护原则、内容范围和合规说明的中文介绍。"
+    },
+    "author": {
+      "type": "string",
+      "title": "维护者",
+      "description": "仓库维护者名称或 GitHub 组织账号。"
+    },
+    "homepage": {
+      "type": "string",
+      "title": "仓库主页地址",
+      "description": "对应的 GitHub 仓库页面或 Web 源商店站点链接。",
+      "format": "uri"
+    },
+    "updatedAt": {
+      "type": "string",
+      "title": "最近更新时间",
+      "description": "ISO 8601 格式的最近索引生成时间。",
+      "format": "date-time"
+    },
+    "mirrors": {
+      "type": "array",
+      "title": "镜像加速前缀列表",
+      "description": "当 GitHub Raw 直连延迟较高或不可达时，客户端按顺序探测并自动切换的镜像前缀。",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "sources": {
+      "type": "array",
+      "title": "收录源条目列表",
+      "description": "仓库收录的各个 YSP 视频源摘要索引集合。",
+      "items": {
+        "$ref": "#/$defs/RepositorySourceEntry"
+      }
+    }
+  },
+  "$defs": {
+    "RepositorySourceEntry": {
+      "type": "object",
+      "title": "单个源索引摘要条目",
+      "required": [
+        "id",
+        "name",
+        "version",
+        "engineType",
+        "url"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "title": "源唯一标识",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$"
+        },
+        "name": {
+          "type": "string",
+          "title": "源名称",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "title": "SemVer 版本号",
+          "pattern": "^v?\\d+(?:\\.\\d+)?(?:\\.\\d+)?(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+        },
+        "engineType": {
+          "type": "string",
+          "title": "引擎类型",
+          "enum": [
+            "catalog",
+            "cms",
+            "rule",
+            "js",
+            "legacyJsV1"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "title": "源清单地址",
+          "description": "完整 .ysp.json 源清单文件路径（支持相对仓库根目录路径或完整 HTTPS URL）。",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "title": "SHA-256 校验值",
+          "description": "对应完整 .ysp.json 文件的 64 位小写十六进制 SHA-256 摘要。",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "icon": {
+          "type": "string",
+          "title": "源图标地址"
+        },
+        "description": {
+          "type": "string",
+          "title": "简要说明"
+        },
+        "tags": {
+          "type": "array",
+          "title": "分类标签",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nsfw": {
+          "type": "boolean",
+          "title": "限制级标记",
+          "default": false
+        },
+        "capabilities": {
+          "type": "array",
+          "title": "能力标签",
+          "items": {
+            "type": "string",
+            "enum": [
+              "home",
+              "search",
+              "filter",
+              "detail",
+              "play",
+              "shortFeed",
+              "danmaku",
+              "creator",
+              "download",
+              "sniff"
+            ]
+          }
+        },
+        "minAppVersion": {
+          "type": "string",
+          "title": "最低客户端版本"
+        }
+      }
+    }
+  }
+}

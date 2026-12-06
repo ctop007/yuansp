@@ -1,0 +1,35 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/providers/app_providers.dart';
+import 'router.dart';
+import 'theme/app_theme.dart';
+
+/// 猿视频全平台跨端应用根组件（接入主题模式切换、中文本地化与 GoRouter 路由表）。
+class YuanspApp extends ConsumerWidget {
+  const YuanspApp({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode =
+        ref.watch(appSettingsProvider).value?.themeMode ?? ThemeMode.system;
+    final router = ref.watch(appRouterProvider);
+
+    return MaterialApp.router(
+      title: '猿视频',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: themeMode,
+      routerConfig: router,
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [
+        Locale('zh', 'CN'),
+        Locale('zh', 'TW'),
+        Locale('en', 'US'),
+      ],
+      locale: const Locale('zh', 'CN'),
+    );
+  }
+}

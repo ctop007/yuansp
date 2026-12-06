@@ -1,0 +1,416 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:test/test.dart';
+import 'package:ysp_protocol/ysp_protocol.dart';
+import 'package:ysp_proxy/ysp_proxy.dart';
+
+void main() {
+  group('MediaDecryptor 加解密测试', () {
+    test('支持循环 XOR 全量解密与前 N 字节局部解密', () {
+      final plain = Uint8List.fromList(utf8.encode('Hello_YuanSP_Video_Payload_2026'));
+      const fullSpec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.xor,
+        key: 'my-secret',
+        headerMagicCheck: false,
+      );
+      final encrypted = MediaDecryptor.encryptBytes(plain, fullSpec);
+      expect(encrypted, isNot(equals(plain)));
+      expect(MediaDecryptor.decryptBytes(encrypted, fullSpec), equals(plain));
+
+      // 仅加密/解密前 10 字节，后续字节保持原样
+      const partialSpec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.xor,
+        key: 'k12',
+        byteLength: 10,
+        headerMagicCheck: false,
+      );
+      final partialEncrypted = MediaDecryptor.encryptBytes(plain, partialSpec);
+      expect(partialEncrypted.sublist(10), equals(plain.sublist(10)));
+      expect(
+        MediaDecryptor.decryptBytes(partialEncrypted, partialSpec),
+        equals(plain),
+      );
+    });
+
+    test('支持 AES-CBC PKCS7 与 UTF-8 / Base64 / Hex 密钥及前 N 字节解密', () {
+      final plain = Uint8List.fromList(
+        utf8.encode('0123456789ABCDEF_YSP_AES_CBC_TEST_PAYLOAD'),
+      );
+      const utf8KeySpec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.aesCbc,
+        key: '1234567890abcdef',
+        iv: 'abcdef1234567890',
+        headerMagicCheck: false,
+      );
+      final cipher1 = MediaDecryptor.encryptBytes(plain, utf8KeySpec);
+      expect(MediaDecryptor.decryptBytes(cipher1, utf8KeySpec), equals(plain));
+
+      // 验证 Base64 密钥与 Hex IV 也能解出相同密文
+      final b64Key = base64Encode(utf8.encode('1234567890abcdef'));
+      final hexIv = utf8
+          .encode('abcdef1234567890')
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      final altKeySpec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.aesCbc,
+        key: b64Key,
+        iv: hexIv,
+        headerMagicCheck: false,
+      );
+      expect(MediaDecryptor.decryptBytes(cipher1, altKeySpec), equals(plain));
+
+      // 验证前 16 字节局部 AES-CBC 解密
+      const partialSpec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.aesCbc,
+        key: '1234567890abcdef',
+        iv: 'abcdef1234567890',
+        byteLength: 16,
+        headerMagicCheck: false,
+      );
+      final partialCipher = MediaDecryptor.encryptBytes(plain, partialSpec);
+      expect(partialCipher.sublist(16), equals(plain.sublist(16)));
+      expect(
+        MediaDecryptor.decryptBytes(partialCipher, partialSpec),
+        equals(plain),
+      );
+    });
+
+    test('支持 AES-ECB PKCS7 全量与局部解密', () {
+      final plain = Uint8List.fromList(
+        utf8.encode('AES_ECB_BLOCK_CONTENT_FOR_UNIT_TEST'),
+      );
+      const spec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.aesEcb,
+        key: '0123456789abcdef0123456789abcdef',
+        headerMagicCheck: false,
+      );
+      final cipher = MediaDecryptor.encryptBytes(plain, spec);
+      expect(MediaDecryptor.decryptBytes(cipher, spec), equals(plain));
+    });
+
+    test('开启 headerMagicCheck 时自动跳过已是明文的图片（PNG/JPEG/GIF/WEBP）', () {
+      final png = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4,
+      ]);
+      final jpg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 5, 6, 7]);
+      final gif = Uint8List.fromList([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1]);
+      final webp = Uint8List.fromList([
+        0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50,
+      ]);
+      const spec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.xor,
+        key: 'should-not-corrupt',
+        headerMagicCheck: true,
+      );
+
+      expect(MediaDecryptor.decryptBytes(png, spec), equals(png));
+      expect(MediaDecryptor.decryptBytes(jpg, spec), equals(jpg));
+      expect(MediaDecryptor.decryptBytes(gif, spec), equals(gif));
+      expect(MediaDecryptor.decryptBytes(webp, spec), equals(webp));
+    });
+  });
+
+  group('LocalMediaProxyServerImpl 集成测试', () {
+    late Directory tempRoot;
+    late LocalMediaProxyServerImpl proxy;
+    late HttpServer mockUpstream;
+    late Dio client;
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('ysp_proxy_test_');
+      proxy = LocalMediaProxyServerImpl(
+        rootDir: tempRoot,
+        tempFileMaxAge: const Duration(milliseconds: 50),
+      );
+      client = Dio(
+        BaseOptions(
+          validateStatus: (_) => true,
+          responseType: ResponseType.bytes,
+        ),
+      );
+      mockUpstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      await proxy.start();
+    });
+
+    tearDown(() async {
+      client.close(force: true);
+      await mockUpstream.close(force: true);
+      await proxy.dispose();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('端口冲突时自动回退可用端口', () async {
+      final conflictRoot =
+          await Directory.systemTemp.createTemp('ysp_proxy_conflict_');
+      final proxy2 = LocalMediaProxyServerImpl(rootDir: conflictRoot);
+      try {
+        await proxy2.start(preferredPort: proxy.port);
+        expect(proxy2.isRunning, isTrue);
+        expect(proxy2.port, greaterThan(0));
+        expect(proxy2.port, isNot(equals(proxy.port)));
+      } finally {
+        await proxy2.dispose();
+        if (await conflictRoot.exists()) {
+          await conflictRoot.delete(recursive: true);
+        }
+      }
+    });
+
+    test('静态文件支持 200 / 206 Range / HEAD / 404 / 准确 MIME / 防目录穿越', () async {
+      final sampleData = Uint8List.fromList(List.generate(100, (i) => i));
+      final mp4Url = await proxy.registerLocalFile('media/sample.mp4', sampleData);
+      await proxy.registerLocalFile(
+        'sub/index.m3u8',
+        Uint8List.fromList(utf8.encode('#EXTM3U\n')),
+      );
+      await proxy.registerLocalFile('sub/poster.webp', Uint8List.fromList([1, 2]));
+      await proxy.registerLocalFile('sub/subtitles.vtt', Uint8List.fromList([1]));
+
+      // 200 全量下载 + MIME 校验
+      final res200 = await client.get<List<int>>(mp4Url);
+      expect(res200.statusCode, equals(200));
+      expect(res200.data, equals(sampleData));
+      expect(res200.headers.value('content-type'), contains('video/mp4'));
+      expect(res200.headers.value('accept-ranges'), equals('bytes'));
+
+      final m3u8Res = await client.get<List<int>>(
+        proxy.buildLocalFileUrl('sub/index.m3u8'),
+      );
+      expect(
+        m3u8Res.headers.value('content-type'),
+        contains('application/vnd.apple.mpegurl'),
+      );
+      final webpRes = await client.get<List<int>>(
+        proxy.buildLocalFileUrl('sub/poster.webp'),
+      );
+      expect(webpRes.headers.value('content-type'), contains('image/webp'));
+      final vttRes = await client.get<List<int>>(
+        proxy.buildLocalFileUrl('sub/subtitles.vtt'),
+      );
+      expect(vttRes.headers.value('content-type'), contains('text/vtt'));
+
+      // 206 Range 断点读取（start-end、open-end、suffix）
+      final res206 = await client.get<List<int>>(
+        mp4Url,
+        options: Options(headers: {'Range': 'bytes=10-29'}),
+      );
+      expect(res206.statusCode, equals(206));
+      expect(res206.headers.value('content-range'), equals('bytes 10-29/100'));
+      expect(res206.data, equals(sampleData.sublist(10, 30)));
+
+      final resSuffix = await client.get<List<int>>(
+        mp4Url,
+        options: Options(headers: {'Range': 'bytes=-5'}),
+      );
+      expect(resSuffix.statusCode, equals(206));
+      expect(resSuffix.headers.value('content-range'), equals('bytes 95-99/100'));
+      expect(resSuffix.data, equals(sampleData.sublist(95)));
+
+      // 越界 Range 返回 416
+      final res416 = await client.get<List<int>>(
+        mp4Url,
+        options: Options(headers: {'Range': 'bytes=500-600'}),
+      );
+      expect(res416.statusCode, equals(416));
+
+      // HEAD 请求不返回 Body
+      final headRes = await client.head<List<int>>(mp4Url);
+      expect(headRes.statusCode, equals(200));
+      expect(headRes.headers.value('content-length'), equals('100'));
+      expect(headRes.data, isEmpty);
+
+      // 404 检查：服务端口保持不变且不抛出异常
+      final portBefore = proxy.port;
+      final res404 = await client.get<List<int>>(
+        '${proxy.baseUrl}/files/not-exist.mp4',
+      );
+      expect(res404.statusCode, equals(404));
+      expect(proxy.port, equals(portBefore));
+      expect(proxy.isRunning, isTrue);
+
+      // 目录穿越拦截
+      final outsideFile = File('${Directory.systemTemp.path}/ysp_secret_test.txt');
+      await outsideFile.writeAsString('TOP_SECRET');
+      try {
+        final rawClient = HttpClient();
+        final req = await rawClient.getUrl(
+          Uri.parse('${proxy.baseUrl}/files/%2e%2e/ysp_secret_test.txt'),
+        );
+        final resp = await req.close();
+        expect(resp.statusCode, anyOf(equals(403), equals(404)));
+        rawClient.close(force: true);
+
+        expect(
+          () => proxy.registerLocalFile('../../escape.txt', sampleData),
+          throwsArgumentError,
+        );
+      } finally {
+        if (await outsideFile.exists()) {
+          await outsideFile.delete();
+        }
+      }
+    });
+
+    test('动态反向代理自动注入 Header、透传 Range、改写 M3U8 并自动解密分片', () async {
+      const xorSpec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.xor,
+        key: 'seg-key-88',
+        headerMagicCheck: false,
+      );
+      final ts0Plain = Uint8List.fromList(utf8.encode('TS_SEGMENT_ZERO_BYTES'));
+      final ts1Plain = Uint8List.fromList(utf8.encode('TS_SEGMENT_ONE_BYTES'));
+      final ts0Encrypted = MediaDecryptor.encryptBytes(ts0Plain, xorSpec);
+      final ts1Encrypted = MediaDecryptor.encryptBytes(ts1Plain, xorSpec);
+      final keyBytes = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
+      final mp4Data = Uint8List.fromList(List.generate(64, (i) => i + 10));
+
+      final capturedHeaders = <String, Map<String, String>>{};
+      mockUpstream.listen((req) async {
+        final reqHeaders = <String, String>{};
+        req.headers.forEach((name, values) {
+          reqHeaders[name.toLowerCase()] = values.join(',');
+        });
+        capturedHeaders[req.uri.path] = reqHeaders;
+
+        // 强制校验上游鉴权请求头
+        if (reqHeaders['x-auth'] != 'secret-token' ||
+            reqHeaders['referer'] != 'https://origin.example/') {
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+
+        if (req.uri.path == '/live/index.m3u8') {
+          const m3u8 = '''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:10
+#EXT-X-KEY:METHOD=AES-128,URI="enc.key"
+#EXTINF:10.0,
+seg0.ts
+#EXTINF:10.0,
+../other/seg1.ts
+#EXT-X-ENDLIST
+''';
+          req.response.headers.contentType = ContentType(
+            'application',
+            'vnd.apple.mpegurl',
+            charset: 'utf-8',
+          );
+          req.response.write(m3u8);
+          await req.response.close();
+          return;
+        }
+
+        if (req.uri.path == '/live/enc.key') {
+          req.response.add(keyBytes);
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/live/seg0.ts') {
+          req.response.add(ts0Encrypted);
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/other/seg1.ts') {
+          req.response.add(ts1Encrypted);
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/video.mp4') {
+          final range = reqHeaders['range'];
+          if (range == 'bytes=5-14') {
+            req.response.statusCode = HttpStatus.partialContent;
+            req.response.headers.set('content-range', 'bytes 5-14/64');
+            req.response.add(mp4Data.sublist(5, 15));
+          } else {
+            req.response.add(mp4Data);
+          }
+          await req.response.close();
+          return;
+        }
+
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      });
+
+      final upstreamBase = 'http://127.0.0.1:${mockUpstream.port}';
+      final proxyM3u8Url = proxy.buildReverseProxyUrl(
+        '$upstreamBase/live/index.m3u8',
+        headers: const {
+          'X-Auth': 'secret-token',
+          'Referer': 'https://origin.example/',
+        },
+        decrypt: xorSpec,
+      );
+
+      // 确认敏感头未裸露在代理 URL 上
+      expect(proxyM3u8Url, contains('/proxy?token='));
+      expect(proxyM3u8Url, isNot(contains('secret-token')));
+      expect(proxyM3u8Url, isNot(contains('origin.example')));
+
+      // 拉取并验证 M3U8 已被重写为本地代理 URL
+      final m3u8Res = await client.get<List<int>>(proxyM3u8Url);
+      expect(m3u8Res.statusCode, equals(200));
+      final rewrittenText = utf8.decode(m3u8Res.data!);
+      final lines = const LineSplitter()
+          .convert(rewrittenText)
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+
+      final keyLine = lines.firstWhere((l) => l.startsWith('#EXT-X-KEY'));
+      final keyProxyUrl = RegExp(r'URI="([^"]+)"').firstMatch(keyLine)!.group(1)!;
+      expect(keyProxyUrl, startsWith('${proxy.baseUrl}/proxy?token='));
+
+      final segProxyUrls = lines.where((l) => !l.startsWith('#')).toList();
+      expect(segProxyUrls, hasLength(2));
+      expect(segProxyUrls[0], startsWith('${proxy.baseUrl}/proxy?token='));
+      expect(segProxyUrls[1], startsWith('${proxy.baseUrl}/proxy?token='));
+
+      // 经代理拉取密钥与分片，验证分片已被 XOR 自动解密且请求头自动注入
+      final keyRes = await client.get<List<int>>(keyProxyUrl);
+      expect(keyRes.statusCode, equals(200));
+      expect(keyRes.data, equals(keyBytes));
+
+      final seg0Res = await client.get<List<int>>(segProxyUrls[0]);
+      expect(seg0Res.statusCode, equals(200));
+      expect(seg0Res.data, equals(ts0Plain));
+
+      final seg1Res = await client.get<List<int>>(segProxyUrls[1]);
+      expect(seg1Res.statusCode, equals(200));
+      expect(seg1Res.data, equals(ts1Plain));
+
+      // 验证动态反代透传 Range
+      final proxyMp4Url = proxy.buildReverseProxyUrl(
+        '$upstreamBase/video.mp4',
+        headers: const {
+          'X-Auth': 'secret-token',
+          'Referer': 'https://origin.example/',
+        },
+      );
+      final mp4RangeRes = await client.get<List<int>>(
+        proxyMp4Url,
+        options: Options(headers: {'Range': 'bytes=5-14'}),
+      );
+      expect(mp4RangeRes.statusCode, equals(206));
+      expect(mp4RangeRes.data, equals(mp4Data.sublist(5, 15)));
+      expect(capturedHeaders['/video.mp4']?['x-auth'], equals('secret-token'));
+    });
+
+    test('cleanupTempFiles 清理过期临时文件且保留活跃状态', () async {
+      await proxy.registerLocalFile(
+        'temp/expired.tmp',
+        Uint8List.fromList([1, 2, 3]),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await proxy.cleanupTempFiles();
+      final checkFile = File('${tempRoot.path}/temp/expired.tmp');
+      expect(await checkFile.exists(), isFalse);
+    });
+  });
+}

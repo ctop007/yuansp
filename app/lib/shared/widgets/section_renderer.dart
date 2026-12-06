@@ -10,32 +10,33 @@ import '../../core/navigation/app_routes.dart';
 import 'media_card.dart';
 import 'responsive_breakpoints.dart';
 
-/// 统一点击分流方法（长视频详情 / 二级专题列表 / 竖屏短视频沉浸流）。
+/// 统一点击分流方法（默认优先拉起抖音式竖屏短视频沉浸流；长视频特定场景可切详情页）。
 void navigateByMediaItem(
   BuildContext context,
   SourceManifest source,
   MediaItem item,
   List<MediaItem> siblingItems, {
   PageTarget? moreTarget,
+  bool preferShortPlayer = true,
 }) {
-  if (item.detailTarget != null) {
-    context.push(
-      AppRoutePaths.detail,
-      extra: DetailRouteArgs(
-        source: source,
-        target: item.detailTarget!,
-        item: item,
-      ),
-    );
-    return;
-  }
-
   if (item.nextTarget != null) {
     context.push(
       AppRoutePaths.tag,
       extra: TagListRouteArgs(
         source: source,
         target: item.nextTarget!,
+      ),
+    );
+    return;
+  }
+
+  if (!preferShortPlayer && item.detailTarget != null && !item.isShortVideo) {
+    context.push(
+      AppRoutePaths.detail,
+      extra: DetailRouteArgs(
+        source: source,
+        target: item.detailTarget!,
+        item: item,
       ),
     );
     return;

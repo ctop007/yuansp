@@ -239,6 +239,11 @@ class YspDecryptedImageProvider
       final bytes = await _resolveDecryptedBytes(chunkEvents);
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       return await decode(buffer);
+    } on Object catch (e) {
+      if (kDebugMode) {
+        debugPrint('YspDecryptedImageProvider 加载失败 (${key.resource.url}): $e');
+      }
+      rethrow;
     } finally {
       await chunkEvents.close();
     }
@@ -299,10 +304,10 @@ class YspDecryptedImageProvider
       rawBytes = Uint8List.fromList(data);
     }
 
-    // 4. 在后台 Isolate 执行字节解密，防止阻塞主线程绘制帧
+    // 4. 通过顶层纯函数在后台 Isolate 执行字节解密，避免闭包捕获宿主实例触发跨线程异常
     final spec = resource.decrypt;
     final decryptedBytes = (spec != null && spec.isEnabled)
-        ? await Isolate.run(() => MediaDecryptor.decryptBytes(rawBytes, spec))
+        ? await _decryptMediaBytesInIsolate(rawBytes, spec)
         : rawBytes;
 
     if (decryptedBytes.isEmpty) {
@@ -348,4 +353,12 @@ class YspDecryptedImageProvider
 
   @override
   int get hashCode => Object.hash(_cacheKey, scale);
+}
+
+/// 在独立后台 Isolate 中执行媒体字节解密，避免实例化上下文被闭包隐式捕获。
+Future<Uint8List> _decryptMediaBytesInIsolate(
+  Uint8List rawBytes,
+  MediaDecryptSpec spec,
+) {
+  return Isolate.run(() => MediaDecryptor.decryptBytes(rawBytes, spec));
 }

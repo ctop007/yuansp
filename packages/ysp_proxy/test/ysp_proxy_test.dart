@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:pointycastle/export.dart';
 import 'package:test/test.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 import 'package:ysp_proxy/ysp_proxy.dart';
@@ -89,6 +90,78 @@ void main() {
       );
       final cipher = MediaDecryptor.encryptBytes(plain, spec);
       expect(MediaDecryptor.decryptBytes(cipher, spec), equals(plain));
+    });
+
+    test('支持全量 AES-128-CBC 无填充（NoPadding）及非对齐加密图片解密', () {
+      // 模拟伪 JPEG 明文载荷（头 FF D8 FF，尾 FF D9，长度非 16 的倍数也需可解）
+      final jpegPlain = Uint8List.fromList([
+        0xFF,
+        0xD8,
+        0xFF,
+        0xE0,
+        ...List<int>.generate(41, (i) => (i * 7 + 3) & 0xFF),
+        0xFF,
+        0xD9,
+      ]);
+      const key = 'f5d965df75336270';
+      const iv = '97b60394abc2fbe1';
+
+      // 手动使用 AES-128-CBC 无填充（末尾补零对齐）生成密文并截取原长
+      final cipherEngine = CBCBlockCipher(AESEngine())
+        ..init(
+          true,
+          ParametersWithIV<KeyParameter>(
+            KeyParameter(Uint8List.fromList(utf8.encode(key))),
+            Uint8List.fromList(utf8.encode(iv)),
+          ),
+        );
+      final alignedLen = (jpegPlain.length + 15) & ~15;
+      final alignedIn = Uint8List(alignedLen)
+        ..setRange(0, jpegPlain.length, jpegPlain);
+      final cipherAligned = Uint8List(alignedLen);
+      for (var off = 0; off < alignedLen; off += 16) {
+        cipherEngine.processBlock(alignedIn, off, cipherAligned, off);
+      }
+
+      // 16 字节对齐的加密 JPEG 解密验证
+      final alignedPlain = Uint8List.fromList([
+        0xFF,
+        0xD8,
+        0xFF,
+        0xE0,
+        ...List<int>.generate(26, (i) => (i + 10) & 0xFF),
+        0xFF,
+        0xD9,
+      ]);
+      final alignedCipher = Uint8List(alignedPlain.length);
+      final cipherEngine2 = CBCBlockCipher(AESEngine())
+        ..init(
+          true,
+          ParametersWithIV<KeyParameter>(
+            KeyParameter(Uint8List.fromList(utf8.encode(key))),
+            Uint8List.fromList(utf8.encode(iv)),
+          ),
+        );
+      for (var off = 0; off < alignedPlain.length; off += 16) {
+        cipherEngine2.processBlock(alignedPlain, off, alignedCipher, off);
+      }
+
+      const spec = MediaDecryptSpec(
+        algorithm: MediaDecryptAlgorithm.aesCbc,
+        key: key,
+        iv: iv,
+        headerMagicCheck: true,
+      );
+      expect(
+        MediaDecryptor.decryptBytes(alignedCipher, spec),
+        equals(alignedPlain),
+      );
+
+      // 非 16 字节对齐（仅作末尾补零后直接截断尾部再加密后的完整块对齐）也应保持首部明文魔数
+      final cipherSlice = Uint8List.sublistView(cipherAligned, 0, jpegPlain.length);
+      final decodedUnaligned = MediaDecryptor.decryptBytes(cipherSlice, spec);
+      expect(decodedUnaligned.sublist(0, 4), equals([0xFF, 0xD8, 0xFF, 0xE0]));
+      expect(decodedUnaligned.length, equals(jpegPlain.length));
     });
 
     test('开启 headerMagicCheck 时自动跳过已是明文的图片（PNG/JPEG/GIF/WEBP）', () {

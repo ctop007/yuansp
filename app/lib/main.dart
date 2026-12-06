@@ -1,24 +1,21 @@
-import 'dart:convert';
 import 'dart:io';
 
-import 'package:drift/drift.dart' as drift;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/legacy.dart';
 import 'package:ysp_engine/ysp_engine.dart';
-import 'package:ysp_protocol/ysp_protocol.dart';
 import 'package:ysp_proxy/ysp_proxy.dart';
 
 import 'app/app.dart';
 import 'core/database/app_database.dart';
 import 'core/providers/app_providers.dart';
 
-/// 猿视频应用主入口：完成媒体内核、桌面窗口、本地代理网关、数据库及内置合法演示源引导初始化。
+/// 猿视频应用主入口：完成媒体内核、桌面窗口、本地代理网关与持久化存储初始化。
+///
+/// 应用启动后默认保持纯净的本地视频播放器状态，不预装或请求任何线上远端视频源。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -26,7 +23,7 @@ Future<void> main() async {
   try {
     MediaKit.ensureInitialized();
   } catch (_) {
-    // 若在特殊测试或受限平台无原生库，播放器控制器内部会优雅兜底
+    // 若在受限测试环境下缺少原生库，播放器控制器内部会优雅降级
   }
 
   // 桌面端（macOS / Windows / Linux）初始化窗口属性
@@ -53,7 +50,7 @@ Future<void> main() async {
     }
   }
 
-  // 初始化应用持久目录与本地媒体代理服务
+  // 初始化应用持久目录与本地媒体代理服务（用于加密封面与自定义流媒体本地透明解密）
   final runtimeDirs = await _prepareRuntimeDirs();
   final proxyServer = LocalMediaProxyServerImpl(
     rootDir: runtimeDirs.proxyCacheDir,
@@ -61,19 +58,16 @@ Future<void> main() async {
   try {
     await proxyServer.start(preferredPort: 8801);
   } catch (_) {
-    // 代理服务绑定失败时由各播放器和图片组件自行降级直连
+    // 代理绑定失败时降级直连
   }
 
-  // 初始化 Drift 数据库并恢复历史下载任务
+  // 初始化 Drift 本地数据库并恢复历史离线下载任务
   final database = AppDatabase();
   List<DownloadTaskRecord> initialDownloads = const [];
   try {
     final records = await database.getAllDownloadRecords();
     initialDownloads = records.map(downloadRecordToTask).toList();
   } catch (_) {}
-
-  // 首次安装空库时预装 3 个合法合规开箱即播内置演示源
-  await _seedBuiltinDemoSourcesIfNeeded(database);
 
   runApp(
     ProviderScope(
@@ -107,58 +101,4 @@ Future<AppRuntimeDirs> _prepareRuntimeDirs() async {
     proxyCacheDir: proxyDir,
     downloadDir: downloadDir,
   );
-}
-
-Future<void> _seedBuiltinDemoSourcesIfNeeded(AppDatabase db) async {
-  const seedFlagKey = 'yuansp_builtin_seeded_v1';
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final alreadySeeded = prefs.getBool(seedFlagKey) ?? false;
-    if (alreadySeeded) return;
-
-    final existing = await db.getAllInstalledSources();
-    if (existing.isNotEmpty) {
-      await prefs.setBool(seedFlagKey, true);
-      return;
-    }
-
-    const builtinAssets = [
-      'assets/builtin/demos/blender-open-movies.ysp.json',
-      'assets/builtin/demos/open-shorts-feed.ysp.json',
-      'assets/builtin/demos/iptv-sample.ysp.json',
-    ];
-
-    final now = DateTime.now();
-    for (var i = 0; i < builtinAssets.length; i++) {
-      try {
-        final rawText = await rootBundle.loadString(builtinAssets[i]);
-        final decoded = jsonDecode(rawText);
-        if (decoded is! Map<String, dynamic>) continue;
-        final manifest = SourceManifest.fromJson(decoded);
-        if (!ManifestValidator.validateSource(manifest).isValid) continue;
-
-        final sha = ManifestValidator.computeSha256Text(rawText);
-        await db.upsertInstalledSource(
-          InstalledSourcesCompanion(
-            id: drift.Value(manifest.id),
-            name: drift.Value(manifest.name),
-            version: drift.Value(manifest.version),
-            engineType: drift.Value(manifest.engineType.name),
-            manifestJson: drift.Value(jsonEncode(manifest.toJson())),
-            repoUrl: const drift.Value(null),
-            sha256: drift.Value(sha),
-            enabled: const drift.Value(true),
-            isHidden: const drift.Value(false),
-            sortOrder: drift.Value(i),
-            installedAt: drift.Value(now),
-            updatedAt: drift.Value(now),
-          ),
-        );
-      } catch (_) {
-        // 单个资产读取异常不影响其余演示源初始化
-      }
-    }
-
-    await prefs.setBool(seedFlagKey, true);
-  } catch (_) {}
 }

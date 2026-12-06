@@ -1,5 +1,5 @@
 name: yuansp_app
-description: 猿视频（YuanSP）全平台开源模块化视频聚合播放器。
+description: 猿视频（YuanSP）极简本地与可拓展解析源全平台视频播放器。
 publish_to: 'none'
 version: 2.0.0+1
 
@@ -35,7 +35,8 @@ dependencies:
   dio: ^5.11.1
   cached_network_image: ^4.1.1
 
-  # 全平台播放器（基于 libmpv）
+  # 全平台播放器（移动端优先官方原生 Media3 / AVPlayer，复杂格式与桌面端自动由 libmpv 承接）
+  video_player: ^2.14.1
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
   media_kit_libs_video: ^1.0.7
@@ -66,6 +67,3 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  assets:
-    - assets/builtin/
-    - assets/builtin/demos/

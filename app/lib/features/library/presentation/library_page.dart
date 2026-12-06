@@ -15,9 +15,12 @@ import '../../../shared/widgets/responsive_breakpoints.dart';
 import '../../../shared/widgets/section_renderer.dart';
 import '../../../shared/widgets/state_views.dart';
 
-/// 追剧书架与观看历史双 Tab 页面（支持置顶管理、一键断点续播与历史清理）。
+/// 追剧收藏与观看历史双 Tab 页面（支持置顶管理、一键断点续播与历史清理）。
 class LibraryPage extends ConsumerStatefulWidget {
-  const LibraryPage({super.key});
+  const LibraryPage({super.key, this.initialTabIndex = 0});
+
+  /// 默认激活的页签索引（0 为收藏，1 为观看历史）。
+  final int initialTabIndex;
 
   @override
   ConsumerState<LibraryPage> createState() => _LibraryPageState();
@@ -30,7 +33,11 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 1),
+    );
   }
 
   @override
@@ -52,11 +59,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
             tooltip: '全局搜索',
             onPressed: () => context.push(AppRoutePaths.search),
             icon: const Icon(Icons.search_rounded),
-          ),
-          IconButton(
-            tooltip: '应用设置',
-            onPressed: () => context.push(AppRoutePaths.settings),
-            icon: const Icon(Icons.settings_outlined),
           ),
           const SizedBox(width: 4),
         ],
@@ -211,10 +213,22 @@ class _FavoritesShelfTab extends ConsumerWidget {
     MediaItem item,
     InstalledSourceEntry? sourceEntry,
   ) {
+    if (fav.sourceId == 'local.device') {
+      context.push(
+        AppRoutePaths.shortFeed,
+        extra: ShortFeedRouteArgs(
+          items: [item],
+          initialIndex: 0,
+          isLocalFeed: true,
+        ),
+      );
+      return;
+    }
+
     if (sourceEntry == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('所属视频源「${fav.sourceId}」尚未安装，请先到源管理中导入'),
+          content: Text('所属视频源「${fav.sourceId}」尚未安装，请先在「源」中扫描导入'),
         ),
       );
       return;
@@ -596,16 +610,29 @@ class _WatchHistoryTab extends ConsumerWidget {
     WatchHistory record,
     InstalledSourceEntry? sourceEntry,
   ) {
-    if (sourceEntry == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('所属视频源「${record.sourceId}」尚未安装，请先到源管理中恢复'),
+    final item = _reconstructHistoryItem(record);
+    if (record.sourceId == 'local.device') {
+      context.push(
+        AppRoutePaths.shortFeed,
+        extra: ShortFeedRouteArgs(
+          items: [item],
+          initialIndex: 0,
+          isLocalFeed: true,
+          initialPositionMs: record.positionMs,
         ),
       );
       return;
     }
 
-    final item = _reconstructHistoryItem(record);
+    if (sourceEntry == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('所属视频源「${record.sourceId}」尚未安装，请先在「源」中扫描导入'),
+        ),
+      );
+      return;
+    }
+
     if (record.isShortVideo) {
       context.push(
         AppRoutePaths.shortFeed,

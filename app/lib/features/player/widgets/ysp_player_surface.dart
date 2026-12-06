@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:video_player/video_player.dart' as vp;
 import 'package:volume_controller/volume_controller.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:ysp_engine/ysp_engine.dart';
@@ -20,7 +21,7 @@ import 'danmaku_overlay.dart';
 import 'dlna_cast_sheet.dart';
 import 'player_settings_sheet.dart';
 
-/// 猿视频全能播放器状态控制器，封装 media_kit 实例与业务逻辑（跳过片头/片尾、本地缓存优先、定时关闭、反代解码）。
+/// 猿视频全能播放器状态控制器，封装双内核（移动端优先官方 Media3/AVPlayer，复杂格式与桌面端由 libmpv 承接）与业务逻辑。
 class YspPlayerController extends ChangeNotifier {
   YspPlayerController({
     AppSettings? initialSettings,
@@ -48,7 +49,10 @@ class YspPlayerController extends ChangeNotifier {
 
   mk.Player? _player;
   mkv.VideoController? _videoController;
+  vp.VideoPlayerController? _vpController;
   bool _engineReady = false;
+  bool _usingNativePlayer = false;
+  int _openSeq = 0;
   bool _disposed = false;
 
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -91,11 +95,17 @@ class YspPlayerController extends ChangeNotifier {
   bool _outroTriggeredForCurrent = false;
   bool _completionNotified = false;
 
-  /// 原生视频控制器（供 Video 组件渲染）。
+  /// 原生 media_kit 视频控制器（供桌面端与降级场景渲染）。
   mkv.VideoController? get videoController => _videoController;
 
+  /// 官方 video_player 原生控制器（Android Media3 / iOS AVPlayer 首选渲染器）。
+  vp.VideoPlayerController? get nativeVideoController => _vpController;
+
+  /// 当前是否正在使用移动端原生播放器内核。
+  bool get usingNativePlayer => _usingNativePlayer;
+
   /// 内核是否成功初始化。
-  bool get isEngineReady => _engineReady;
+  bool get isEngineReady => _usingNativePlayer || _engineReady;
 
   /// 当前播放进度。
   Duration get position => _position;
@@ -182,6 +192,17 @@ class YspPlayerController extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
 
   void _initEngine() {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      // 移动端默认优先使用系统原生 Media3 / AVPlayer 内核，按需再惰性初始化 libmpv 降级内核
+      _usingNativePlayer = true;
+      return;
+    }
+    _ensureMediaKitReady();
+  }
+
+  /// 按需初始化 libmpv（media_kit）备选与桌面端播放内核。
+  void _ensureMediaKitReady() {
+    if (_engineReady && _player != null && _videoController != null) return;
     try {
       final player = mk.Player(
         configuration: const mk.PlayerConfiguration(title: 'YuanSP'),
@@ -262,6 +283,16 @@ class YspPlayerController extends ChangeNotifier {
         }
       }),
     );
+    _subs.add(
+      player.stream.log.listen((log) {
+        if (kDebugMode &&
+            (log.level == 'error' ||
+                log.level == 'warn' ||
+                log.level == 'fatal')) {
+          debugPrint('media_kit[${log.level}] ${log.prefix}: ${log.text}');
+        }
+      }),
+    );
   }
 
   void _syncWakelock(bool active) {
@@ -278,7 +309,7 @@ class YspPlayerController extends ChangeNotifier {
   }
 
   void _tryExecutePendingStartSeek() {
-    if (!_engineReady || _player == null) return;
+    if (!isEngineReady) return;
     if (_duration <= Duration.zero) return;
 
     if (_pendingSeek != null) {
@@ -286,7 +317,7 @@ class YspPlayerController extends ChangeNotifier {
       _pendingSeek = null;
       _pendingSkipIntro = false;
       if (target < _duration - const Duration(seconds: 2)) {
-        _player!.seek(target);
+        seek(target);
       }
       return;
     }
@@ -295,7 +326,7 @@ class YspPlayerController extends ChangeNotifier {
       _pendingSkipIntro = false;
       if (_skipIntroSec > 0 && _duration.inSeconds > _skipIntroSec + 5) {
         final target = Duration(seconds: _skipIntroSec);
-        _player!.seek(target);
+        seek(target);
         onToast?.call('已自动跳过片头 $_skipIntroSec 秒');
       }
     }
@@ -374,7 +405,8 @@ class YspPlayerController extends ChangeNotifier {
     }
 
     final targetStream = activeStream ?? stream;
-    var playUrl = targetStream.url.trim();
+    final rawOriginalUrl = targetStream.url.trim();
+    var playUrl = rawOriginalUrl;
     var headers = Map<String, String>.from(targetStream.headers);
 
     // 1. 若开启优先离线缓存，尝试命中已完成下载的本地媒体文件
@@ -405,11 +437,18 @@ class YspPlayerController extends ChangeNotifier {
       return;
     }
 
-    // 2. 若需本地反代或分片解密，经由 LocalMediaProxyServer 转发
+    // 在经过本地反代改写 URL 前先识别媒体封装提示，确保无扩展名反代路径也能按 HLS/DASH 解析
+    final formatHint = _inferNativeVideoFormat(playUrl, targetStream.format);
+
+    // 2. 携带解密规则或自定义请求头的 HTTP 流统一经由 LocalMediaProxyServer 代理转发（全链路透传清单与分片头）
+    final needsDecrypt =
+        targetStream.decrypt != null && targetStream.decrypt!.isEnabled;
+    final lowerPlayUrl = playUrl.toLowerCase();
+    final isHttpStream =
+        lowerPlayUrl.startsWith('http://') || lowerPlayUrl.startsWith('https://');
     if (!_usingLocalCache &&
-        targetStream.decrypt != null &&
-        targetStream.decrypt!.isEnabled &&
-        proxyServer != null) {
+        proxyServer != null &&
+        (needsDecrypt || (isHttpStream && headers.isNotEmpty))) {
       if (!proxyServer.isRunning) {
         try {
           await proxyServer.start();
@@ -418,13 +457,270 @@ class YspPlayerController extends ChangeNotifier {
       playUrl = proxyServer.buildReverseProxyUrl(
         playUrl,
         headers: headers,
-        decrypt: targetStream.decrypt,
+        decrypt: needsDecrypt ? targetStream.decrypt : null,
       );
       headers = const {};
     }
 
     _safeNotify();
 
+    final seq = ++_openSeq;
+    final lowerFinalUrl = playUrl.toLowerCase();
+    final finalIsHttp =
+        lowerFinalUrl.startsWith('http://') || lowerFinalUrl.startsWith('https://');
+
+    if (_shouldUseNativePlayer(rawOriginalUrl, targetStream.format)) {
+      await _openWithNativePlayer(
+        seq: seq,
+        playUrl: playUrl,
+        isHttp: finalIsHttp,
+        headers: headers,
+        formatHint: formatHint,
+        autoPlay: autoPlay,
+        fallbackRawUrl: playUrl,
+      );
+      return;
+    }
+
+    await _openWithMediaKit(
+      seq: seq,
+      playUrl: playUrl,
+      headers: headers,
+      subtitles: targetStream.subtitles,
+      autoPlay: autoPlay,
+    );
+  }
+
+  /// 切换清晰度流并无缝保持当前播放位置。
+  Future<void> switchQuality(
+    int index, {
+    LocalMediaProxyServer? proxyServer,
+  }) async {
+    if (index < 0 || index >= _availableStreams.length) return;
+    if (index == _selectedStreamIndex) return;
+    final currentPos = _position;
+    final target = _availableStreams[index];
+    final rawOriginalUrl = target.url.trim();
+    _selectedStreamIndex = index;
+    _errorMessage = null;
+    _pendingSeek = currentPos;
+    _pendingSkipIntro = false;
+    _usingLocalCache = false;
+    _safeNotify();
+
+    var url = rawOriginalUrl;
+    var headers = Map<String, String>.from(target.headers);
+    final formatHint = _inferNativeVideoFormat(url, target.format);
+    final needsDecrypt = target.decrypt != null && target.decrypt!.isEnabled;
+    final lowerUrl = url.toLowerCase();
+    final isHttpStream =
+        lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://');
+    if (proxyServer != null &&
+        (needsDecrypt || (isHttpStream && headers.isNotEmpty))) {
+      if (!proxyServer.isRunning) {
+        try {
+          await proxyServer.start();
+        } catch (_) {}
+      }
+      url = proxyServer.buildReverseProxyUrl(
+        url,
+        headers: headers,
+        decrypt: needsDecrypt ? target.decrypt : null,
+      );
+      headers = const {};
+    }
+
+    final seq = ++_openSeq;
+    final lowerFinal = url.toLowerCase();
+    final finalIsHttp =
+        lowerFinal.startsWith('http://') || lowerFinal.startsWith('https://');
+
+    if (_shouldUseNativePlayer(rawOriginalUrl, target.format)) {
+      await _openWithNativePlayer(
+        seq: seq,
+        playUrl: url,
+        isHttp: finalIsHttp,
+        headers: headers,
+        formatHint: formatHint,
+        autoPlay: true,
+        fallbackRawUrl: url,
+      );
+      onToast?.call('已切换画质：${target.quality ?? '线路 ${index + 1}'}');
+      return;
+    }
+
+    await _openWithMediaKit(
+      seq: seq,
+      playUrl: url,
+      headers: headers,
+      subtitles: target.subtitles,
+      autoPlay: true,
+    );
+    if (_errorMessage == null) {
+      onToast?.call('已切换画质：${target.quality ?? '线路 ${index + 1}'}');
+    }
+  }
+
+  /// 推断原生播放器的流格式提示（本地反代无扩展名时尤需显式标明 HLS/DASH）。
+  vp.VideoFormat? _inferNativeVideoFormat(String rawUrl, StreamFormat format) {
+    if (format == StreamFormat.hls) return vp.VideoFormat.hls;
+    if (format == StreamFormat.dash) return vp.VideoFormat.dash;
+    final lower = rawUrl.toLowerCase();
+    if (lower.contains('.m3u8') || lower.contains('.m3u')) {
+      return vp.VideoFormat.hls;
+    }
+    if (lower.contains('.mpd')) {
+      return vp.VideoFormat.dash;
+    }
+    return null;
+  }
+
+  /// 判断当前设备与媒体格式是否优先由官方原生 Media3 / AVPlayer 承接播放。
+  bool _shouldUseNativePlayer(String rawUrl, StreamFormat format) {
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return false;
+    final lower = rawUrl.toLowerCase();
+    const unsupportedExts = ['.rmvb', '.wmv', '.avi', '.flv', '.vob'];
+    for (final ext in unsupportedExts) {
+      if (lower.contains(ext)) return false;
+    }
+    if (format == StreamFormat.flv) return false;
+    return true;
+  }
+
+  /// 释放当前正在运行的原生 video_player 控制器实例。
+  Future<void> _disposeNativeController() async {
+    final old = _vpController;
+    _vpController = null;
+    if (old != null) {
+      old.removeListener(_onNativeControllerTick);
+      try {
+        await old.dispose();
+      } catch (_) {}
+    }
+  }
+
+  /// 使用官方原生 Media3 / AVPlayer 打开媒体流，失败时无缝降级回 libmpv。
+  Future<void> _openWithNativePlayer({
+    required int seq,
+    required String playUrl,
+    required bool isHttp,
+    required Map<String, String> headers,
+    required vp.VideoFormat? formatHint,
+    required bool autoPlay,
+    required String fallbackRawUrl,
+  }) async {
+    await _disposeNativeController();
+    if (_player != null) {
+      try {
+        await _player!.pause();
+      } catch (_) {}
+    }
+
+    _usingNativePlayer = true;
+    _buffering = true;
+    _playing = false;
+    _completed = false;
+    _safeNotify();
+
+    vp.VideoPlayerController? nextCtrl;
+    try {
+      if (isHttp) {
+        nextCtrl = vp.VideoPlayerController.networkUrl(
+          Uri.parse(playUrl),
+          formatHint: formatHint,
+          httpHeaders: headers,
+        );
+      } else {
+        final localPath = playUrl.startsWith('file://')
+            ? Uri.parse(playUrl).toFilePath()
+            : playUrl;
+        nextCtrl = vp.VideoPlayerController.file(File(localPath));
+      }
+
+      await nextCtrl.initialize();
+
+      if (_disposed || seq != _openSeq) {
+        await nextCtrl.dispose();
+        return;
+      }
+
+      _vpController = nextCtrl;
+      nextCtrl.addListener(_onNativeControllerTick);
+      await nextCtrl.setLooping(_loopPlay);
+      await nextCtrl.setPlaybackSpeed(_rate);
+      await nextCtrl.setVolume((_playerVolume / 100.0).clamp(0.0, 1.0));
+      _onNativeControllerTick();
+      if (autoPlay) {
+        await nextCtrl.play();
+      }
+      _tryExecutePendingStartSeek();
+    } catch (e) {
+      if (nextCtrl != null) {
+        nextCtrl.removeListener(_onNativeControllerTick);
+        try {
+          await nextCtrl.dispose();
+        } catch (_) {}
+      }
+      if (_disposed || seq != _openSeq) return;
+      if (kDebugMode) {
+        debugPrint('原生播放器初始化失败，自动切换 libmpv 兜底: $e');
+      }
+      await _openWithMediaKit(
+        seq: seq,
+        playUrl: fallbackRawUrl,
+        headers: headers,
+        subtitles: activeStream?.subtitles ?? const <SubtitleTrack>[],
+        autoPlay: autoPlay,
+      );
+    }
+  }
+
+  /// 原生控制器状态高频同步回调（同步进度、缓冲、报错、自动连播与完成信号）。
+  void _onNativeControllerTick() {
+    final ctrl = _vpController;
+    if (ctrl == null || _disposed) return;
+    final val = ctrl.value;
+
+    _position = val.position;
+    _duration = val.duration;
+    _playing = val.isPlaying;
+    _buffering = !val.isInitialized || val.isBuffering;
+    _buffer = val.buffered.isNotEmpty ? val.buffered.last.end : Duration.zero;
+    if (val.hasError && (val.errorDescription?.trim().isNotEmpty ?? false)) {
+      _errorMessage = val.errorDescription;
+    }
+
+    _syncWakelock(_playing);
+    _tryExecutePendingStartSeek();
+    _handlePositionAutomation(_position);
+
+    if (!_loopPlay &&
+        val.isInitialized &&
+        val.duration > Duration.zero &&
+        !val.isPlaying &&
+        val.position >= val.duration - const Duration(milliseconds: 250) &&
+        !_completionNotified) {
+      _completed = true;
+      _completionNotified = true;
+      _handleMediaCompleted();
+    }
+    _safeNotify();
+  }
+
+  /// 使用 libmpv（media_kit）打开媒体流（桌面端主力及移动端复杂封装降级路径）。
+  Future<void> _openWithMediaKit({
+    required int seq,
+    required String playUrl,
+    required Map<String, String> headers,
+    required List<SubtitleTrack> subtitles,
+    required bool autoPlay,
+  }) async {
+    await _disposeNativeController();
+    _usingNativePlayer = false;
+    _ensureMediaKitReady();
+    _safeNotify();
+
+    if (_disposed || seq != _openSeq) return;
     if (!_engineReady || _player == null) return;
 
     try {
@@ -439,58 +735,11 @@ class YspPlayerController extends ChangeNotifier {
         ),
         play: autoPlay,
       );
-      // 若本地或远端流带有默认外挂字幕，自动加载首条字幕以提升观影体验
-      if (targetStream.subtitles.isNotEmpty) {
+      if (subtitles.isNotEmpty) {
         await selectSubtitle(0);
       }
     } catch (e) {
       _errorMessage = '加载播放地址失败：$e';
-      _safeNotify();
-    }
-  }
-
-  /// 切换清晰度流并无缝保持当前播放位置。
-  Future<void> switchQuality(
-    int index, {
-    LocalMediaProxyServer? proxyServer,
-  }) async {
-    if (index < 0 || index >= _availableStreams.length) return;
-    if (index == _selectedStreamIndex) return;
-    final currentPos = _position;
-    final target = _availableStreams[index];
-    _selectedStreamIndex = index;
-    _errorMessage = null;
-    _pendingSeek = currentPos;
-    _pendingSkipIntro = false;
-    _usingLocalCache = false;
-    _safeNotify();
-
-    if (!_engineReady || _player == null) return;
-    var url = target.url.trim();
-    var headers = Map<String, String>.from(target.headers);
-    if (target.decrypt != null &&
-        target.decrypt!.isEnabled &&
-        proxyServer != null) {
-      if (!proxyServer.isRunning) {
-        try {
-          await proxyServer.start();
-        } catch (_) {}
-      }
-      url = proxyServer.buildReverseProxyUrl(
-        url,
-        headers: headers,
-        decrypt: target.decrypt,
-      );
-      headers = const {};
-    }
-    try {
-      await _player!.open(
-        mk.Media(url, httpHeaders: headers.isEmpty ? null : headers),
-        play: true,
-      );
-      onToast?.call('已切换画质：${target.quality ?? '线路 ${index + 1}'}');
-    } catch (e) {
-      _errorMessage = '切换清晰度失败：$e';
       _safeNotify();
     }
   }
@@ -521,18 +770,34 @@ class YspPlayerController extends ChangeNotifier {
 
   /// 播放或暂停。
   Future<void> playOrPause() async {
+    if (_usingNativePlayer && _vpController != null) {
+      if (_vpController!.value.isPlaying) {
+        await _vpController!.pause();
+      } else {
+        await _vpController!.play();
+      }
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.playOrPause();
   }
 
   /// 恢复播放。
   Future<void> play() async {
+    if (_usingNativePlayer && _vpController != null) {
+      await _vpController!.play();
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.play();
   }
 
   /// 暂停播放。
   Future<void> pause() async {
+    if (_usingNativePlayer && _vpController != null) {
+      await _vpController!.pause();
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.pause();
   }
@@ -546,6 +811,10 @@ class YspPlayerController extends ChangeNotifier {
               : position);
     _position = clamped;
     _safeNotify();
+    if (_usingNativePlayer && _vpController != null) {
+      await _vpController!.seekTo(clamped);
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.seek(clamped);
   }
@@ -555,6 +824,10 @@ class YspPlayerController extends ChangeNotifier {
     final safe = rate.clamp(0.25, 5.0);
     _rate = safe;
     _safeNotify();
+    if (_usingNativePlayer && _vpController != null) {
+      await _vpController!.setPlaybackSpeed(safe);
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.setRate(safe);
   }
@@ -565,6 +838,10 @@ class YspPlayerController extends ChangeNotifier {
     _playerVolume = safe;
     _muted = safe <= 0.1;
     _safeNotify();
+    if (_usingNativePlayer && _vpController != null) {
+      await _vpController!.setVolume((safe / 100.0).clamp(0.0, 1.0));
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.setVolume(safe);
   }
@@ -596,6 +873,10 @@ class YspPlayerController extends ChangeNotifier {
   Future<void> setLoopPlay(bool loop) async {
     _loopPlay = loop;
     _safeNotify();
+    if (_usingNativePlayer && _vpController != null) {
+      await _vpController!.setLooping(loop);
+      return;
+    }
     if (!_engineReady || _player == null) return;
     await _player!.setPlaylistMode(
       loop ? mk.PlaylistMode.single : mk.PlaylistMode.none,
@@ -676,6 +957,12 @@ class YspPlayerController extends ChangeNotifier {
       s.cancel();
     }
     _subs.clear();
+    final vpCtrl = _vpController;
+    _vpController = null;
+    if (vpCtrl != null) {
+      vpCtrl.removeListener(_onNativeControllerTick);
+      vpCtrl.dispose();
+    }
     _syncWakelock(false);
     _player?.dispose();
     super.dispose();
@@ -696,6 +983,7 @@ class YspPlayerSurface extends ConsumerStatefulWidget {
     this.showBackButton = true,
     this.showFullscreenButton = true,
     this.immersiveOnly = false,
+    this.onImmersiveDoubleTap,
     this.onBack,
     this.onNextEpisode,
     this.hasNextEpisode = false,
@@ -723,6 +1011,9 @@ class YspPlayerSurface extends ConsumerStatefulWidget {
 
   /// 是否精简为纯净播放面板（短视频流自管交互控件时设为 true）。
   final bool immersiveOnly;
+
+  /// 沉浸短视频模式下双击屏幕回调（如红心点赞/收藏）。
+  final VoidCallback? onImmersiveDoubleTap;
 
   /// 自定义返回逻辑（默认 pop 当前页或退出全屏）。
   final VoidCallback? onBack;
@@ -1249,15 +1540,22 @@ class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
                       _focusNode.requestFocus();
                       _toggleControls();
                     },
-              onDoubleTap: widget.immersiveOnly || _locked
+              onDoubleTap: _locked
                   ? null
-                  : _togglePlayPause,
+                  : (widget.immersiveOnly
+                        ? widget.onImmersiveDoubleTap
+                        : _togglePlayPause),
               onLongPressStart: _onLongPressStart,
               onLongPressEnd: (_) => _onLongPressEnd(),
               onLongPressCancel: _onLongPressEnd,
-              onVerticalDragStart: (d) => _onVerticalDragStart(d, boxW),
-              onVerticalDragUpdate: (d) => _onVerticalDragUpdate(d, boxH),
-              onVerticalDragEnd: _onVerticalDragEnd,
+              onVerticalDragStart: widget.immersiveOnly
+                  ? null
+                  : (d) => _onVerticalDragStart(d, boxW),
+              onVerticalDragUpdate: widget.immersiveOnly
+                  ? null
+                  : (d) => _onVerticalDragUpdate(d, boxH),
+              onVerticalDragEnd:
+                  widget.immersiveOnly ? null : _onVerticalDragEnd,
               onHorizontalDragStart: _onHorizontalDragStart,
               onHorizontalDragUpdate: (d) => _onHorizontalDragUpdate(d, boxW),
               onHorizontalDragEnd: _onHorizontalDragEnd,
@@ -1404,6 +1702,52 @@ class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
   }
 
   Widget _buildVideoCanvas(YspPlayerController ctrl) {
+    final BoxFit boxFit;
+    double? forcedRatio;
+    switch (ctrl.aspectMode) {
+      case PlayerAspectMode.contain:
+        boxFit = BoxFit.contain;
+      case PlayerAspectMode.cover:
+        boxFit = BoxFit.cover;
+      case PlayerAspectMode.fill:
+        boxFit = BoxFit.fill;
+      case PlayerAspectMode.ratio16x9:
+        boxFit = BoxFit.fill;
+        forcedRatio = 16 / 9;
+      case PlayerAspectMode.ratio4x3:
+        boxFit = BoxFit.fill;
+        forcedRatio = 4 / 3;
+    }
+
+    if (ctrl.usingNativePlayer) {
+      final vpCtrl = ctrl.nativeVideoController;
+      if (vpCtrl == null || !vpCtrl.value.isInitialized) {
+        return const ColoredBox(color: Colors.black);
+      }
+      final rawSize = vpCtrl.value.size;
+      final w = rawSize.width > 0 ? rawSize.width : 16.0;
+      final h = rawSize.height > 0 ? rawSize.height : 9.0;
+      final nativeSurface = SizedBox.expand(
+        child: ClipRect(
+          child: FittedBox(
+            fit: boxFit,
+            alignment: Alignment.center,
+            child: SizedBox(
+              width: w,
+              height: h,
+              child: vp.VideoPlayer(vpCtrl),
+            ),
+          ),
+        ),
+      );
+      if (forcedRatio != null) {
+        return Center(
+          child: AspectRatio(aspectRatio: forcedRatio, child: nativeSurface),
+        );
+      }
+      return nativeSurface;
+    }
+
     if (!ctrl.isEngineReady || ctrl.videoController == null) {
       return Center(
         child: Padding(
@@ -1428,23 +1772,6 @@ class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
           ),
         ),
       );
-    }
-
-    final BoxFit boxFit;
-    double? forcedRatio;
-    switch (ctrl.aspectMode) {
-      case PlayerAspectMode.contain:
-        boxFit = BoxFit.contain;
-      case PlayerAspectMode.cover:
-        boxFit = BoxFit.cover;
-      case PlayerAspectMode.fill:
-        boxFit = BoxFit.fill;
-      case PlayerAspectMode.ratio16x9:
-        boxFit = BoxFit.fill;
-        forcedRatio = 16 / 9;
-      case PlayerAspectMode.ratio4x3:
-        boxFit = BoxFit.fill;
-        forcedRatio = 4 / 3;
     }
 
     final videoWidget = mkv.Video(

@@ -28,6 +28,7 @@ class AppSettings {
     ],
     this.githubReleaseRepo = '',
     this.showHiddenSources = false,
+    this.preferShortCoverFit = false,
   });
 
   /// 外观主题模式（跟随系统 / 浅色 / 深色）。
@@ -84,6 +85,9 @@ class AppSettings {
   /// 是否在界面显示已隐藏的私密源（默认每次重启不自动显示，长按触发）。
   final bool showHiddenSources;
 
+  /// 短视频播放器默认画面是否铺满裁切（false 为完整适应黑边）。
+  final bool preferShortCoverFit;
+
   AppSettings copyWith({
     ThemeMode? themeMode,
     double? longPressSpeed,
@@ -103,6 +107,7 @@ class AppSettings {
     List<String>? customMirrors,
     String? githubReleaseRepo,
     bool? showHiddenSources,
+    bool? preferShortCoverFit,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -126,6 +131,7 @@ class AppSettings {
       customMirrors: customMirrors ?? this.customMirrors,
       githubReleaseRepo: githubReleaseRepo ?? this.githubReleaseRepo,
       showHiddenSources: showHiddenSources ?? this.showHiddenSources,
+      preferShortCoverFit: preferShortCoverFit ?? this.preferShortCoverFit,
     );
   }
 
@@ -148,6 +154,7 @@ class AppSettings {
       'githubMirrorPrefix': githubMirrorPrefix,
       'customMirrors': customMirrors,
       'githubReleaseRepo': githubReleaseRepo,
+      'preferShortCoverFit': preferShortCoverFit,
     };
   }
 
@@ -189,6 +196,7 @@ class AppSettings {
       githubMirrorPrefix: (json['githubMirrorPrefix'] as String?) ?? '',
       customMirrors: mirrors,
       githubReleaseRepo: (json['githubReleaseRepo'] as String?) ?? '',
+      preferShortCoverFit: (json['preferShortCoverFit'] as bool?) ?? false,
     );
   }
 }

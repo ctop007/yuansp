@@ -209,17 +209,27 @@ abstract final class MediaDecryptor {
       );
       return padded.process(input);
     } on Object {
-      // 当局部加密仅对前 N 个整块（16 的倍数）直接密文覆盖而未附加 PKCS7 填充时，回退逐块无填充解密
-      if (allowRawBlockFallback && input.isNotEmpty && input.length % 16 == 0) {
+      // 兼容全量或局部 AES-CBC / AES-ECB 无填充（NoPadding）加密载荷：
+      // 无论是否 16 字节对齐，末尾补零对齐后逐块解密再截回原始字节长度
+      if (input.isNotEmpty) {
         final rawCipher = isCbc
             ? CBCBlockCipher(AESEngine())
             : ECBBlockCipher(AESEngine());
         rawCipher.init(false, baseParams);
-        final out = Uint8List(input.length);
-        for (var offset = 0; offset < input.length; offset += 16) {
-          rawCipher.processBlock(input, offset, out, offset);
+        final alignedLen = (input.length + 15) & ~15;
+        final alignedInput = alignedLen == input.length
+            ? input
+            : (Uint8List(alignedLen)..setRange(0, input.length, input));
+        final out = Uint8List(alignedLen);
+        for (var offset = 0; offset < alignedLen; offset += 16) {
+          rawCipher.processBlock(alignedInput, offset, out, offset);
         }
-        return out;
+        return alignedLen == input.length
+            ? out
+            : Uint8List.sublistView(out, 0, input.length);
+      }
+      if (allowRawBlockFallback) {
+        return Uint8List(0);
       }
       rethrow;
     }

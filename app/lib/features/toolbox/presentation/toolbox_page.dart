@@ -325,16 +325,9 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage> {
                   _ToolEntryCard(
                     icon: Icons.video_library_rounded,
                     color: Colors.teal,
-                    title: '本地视频播放',
-                    subtitle: '浏览相册与磁盘视频文件',
-                    onTap: () => context.push(AppRoutePaths.localVideos),
-                  ),
-                  _ToolEntryCard(
-                    icon: Icons.dashboard_customize_rounded,
-                    color: Colors.deepOrange,
-                    title: '布局预览工坊',
-                    subtitle: '调试 7 种 YSP 排版与生成 JSON',
-                    onTap: () => context.push(AppRoutePaths.stylePreview),
+                    title: '本地视频',
+                    subtitle: '返回本地视频主屏浏览',
+                    onTap: () => context.go(AppRoutePaths.home),
                   ),
                   _ToolEntryCard(
                     icon: Icons.terminal_rounded,

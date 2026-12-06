@@ -10,6 +10,7 @@ import 'package:ysp_proxy/ysp_proxy.dart';
 import '../database/app_database.dart';
 import '../js/flutter_js_bridge.dart';
 import '../settings/app_settings.dart';
+import '../storage/device_storage_service.dart';
 
 /// 应用运行时持久化工作目录配置（在 main 启动时按平台支持目录注入覆盖）。
 class AppRuntimeDirs {
@@ -44,6 +45,11 @@ final appDatabaseProvider = Provider<AppDatabase>((ref) {
   final db = AppDatabase();
   ref.onDispose(db.close);
   return db;
+});
+
+/// 设备本地视频扫描与下载目录源配置文件扫描服务。
+final deviceStorageServiceProvider = Provider<DeviceStorageService>((ref) {
+  return DeviceStorageService();
 });
 
 /// 全局偏好设置状态。
@@ -89,11 +95,6 @@ final sourceExecutionServiceProvider = Provider<SourceExecutionService>((ref) {
   );
   ref.onDispose(service.dispose);
   return service;
-});
-
-/// GitHub 源仓库拉取、镜像容灾与软件升级检查服务。
-final githubRepoServiceProvider = Provider<GitHubRepoService>((ref) {
-  return GitHubRepoServiceImpl();
 });
 
 /// 离线下载管理服务（支持 MP4 Range 续传、HLS M3U8 本地化与 Drift 状态持久化）。
@@ -185,7 +186,7 @@ class InstalledSourceEntry {
     required this.manifest,
   });
 
-  /// 数据库记录元信息（启用状态、隐藏标记、所属仓库等）。
+  /// 数据库记录元信息（启用状态、隐藏标记等）。
   final InstalledSource record;
 
   /// 解析后的 YSP-v2 源清单。
@@ -234,7 +235,7 @@ final installedSourcesProvider = Provider<AsyncValue<List<InstalledSourceEntry>>
   );
 });
 
-/// 当前在首页/搜索页处于激活状态的源 ID 控制器。
+/// 当前选中的源 ID 控制器。
 class ActiveSourceIdNotifier extends Notifier<String?> {
   @override
   String? build() => null;
@@ -276,11 +277,6 @@ final sourceLogsProvider = StreamProvider<List<SourceLogEntry>>((ref) async* {
     }
     yield List<SourceLogEntry>.unmodifiable(buffer);
   }
-});
-
-/// 订阅的 GitHub 源仓库实时流。
-final subscribedReposProvider = StreamProvider<List<SubscribedRepo>>((ref) {
-  return ref.watch(appDatabaseProvider).watchSubscribedRepos();
 });
 
 /// 观看历史实时流。

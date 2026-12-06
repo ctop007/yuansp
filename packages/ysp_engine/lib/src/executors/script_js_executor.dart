@@ -599,7 +599,8 @@ class ScriptJsExecutor extends SourceExecutor {
 
     bridge.registerHostHandler('ysp_http_post_json', (args) async {
       final url = args.isNotEmpty ? args[0]?.toString() ?? '' : '';
-      final body = args.length > 1 ? args[1] : '';
+      final rawBody = args.length > 1 ? args[1] : null;
+      final body = rawBody ?? '{}';
       final headers = args.length > 2 ? _toStringMap(args[2]) : const <String, String>{};
       return _performHttp(
         source,

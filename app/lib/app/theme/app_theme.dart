@@ -14,9 +14,11 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
     required this.success,
     required this.warning,
     required this.badgeBackground,
+    required this.accentRed,
+    required this.glassSurface,
   });
 
-  /// 卡片微边框颜色。
+  /// 卡片发丝级微边框颜色。
   final Color cardBorder;
 
   /// 次级辅助文本颜色。
@@ -43,30 +45,40 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
   /// 封面角标半透明底色。
   final Color badgeBackground;
 
-  /// 浅色主题默认语义色板。
+  /// 短视频红心收藏与焦点强调色。
+  final Color accentRed;
+
+  /// 毛玻璃轻浮层底色。
+  final Color glassSurface;
+
+  /// Pure Studio Light 极简工作室浅色语义色板。
   static const light = AppSemanticColors(
-    cardBorder: Color(0xFFE6EAF2),
-    subtleText: Color(0xFF5D667B),
-    mutedSurface: Color(0xFFEDF1F8),
-    pillBackground: Color(0xFFEAEFFA),
-    skeletonBase: Color(0xFFE7ECF5),
-    skeletonHighlight: Color(0xFFF5F8FD),
-    success: Color(0xFF1F9D68),
-    warning: Color(0xFFD97706),
-    badgeBackground: Color(0xCC161A26),
+    cardBorder: Color(0xFFEAECEF),
+    subtleText: Color(0xFF6C7280),
+    mutedSurface: Color(0xFFF0F2F5),
+    pillBackground: Color(0xFFECEEF2),
+    skeletonBase: Color(0xFFECEEF3),
+    skeletonHighlight: Color(0xFFF7F8FB),
+    success: Color(0xFF10B981),
+    warning: Color(0xFFF59E0B),
+    badgeBackground: Color(0xB8111318),
+    accentRed: Color(0xFFFF2E54),
+    glassSurface: Color(0xE0FFFFFF),
   );
 
-  /// 深色主题默认语义色板。
+  /// Obsidian Cinema Dark 极简黑曜影院深色语义色板。
   static const dark = AppSemanticColors(
-    cardBorder: Color(0xFF262B3A),
-    subtleText: Color(0xFF97A1B7),
-    mutedSurface: Color(0xFF1E222E),
-    pillBackground: Color(0xFF232942),
-    skeletonBase: Color(0xFF1E222E),
-    skeletonHighlight: Color(0xFF2B3142),
+    cardBorder: Color(0xFF22242D),
+    subtleText: Color(0xFF8A8F9E),
+    mutedSurface: Color(0xFF1B1D24),
+    pillBackground: Color(0xFF1E2028),
+    skeletonBase: Color(0xFF1A1C23),
+    skeletonHighlight: Color(0xFF262934),
     success: Color(0xFF34D399),
-    warning: Color(0xFFF59E0B),
-    badgeBackground: Color(0xCC0C0E14),
+    warning: Color(0xFFFBBF24),
+    badgeBackground: Color(0xB809090B),
+    accentRed: Color(0xFFFF3B5C),
+    glassSurface: Color(0xCC14151A),
   );
 
   @override
@@ -80,6 +92,8 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
     Color? success,
     Color? warning,
     Color? badgeBackground,
+    Color? accentRed,
+    Color? glassSurface,
   }) {
     return AppSemanticColors(
       cardBorder: cardBorder ?? this.cardBorder,
@@ -91,31 +105,44 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
       success: success ?? this.success,
       warning: warning ?? this.warning,
       badgeBackground: badgeBackground ?? this.badgeBackground,
+      accentRed: accentRed ?? this.accentRed,
+      glassSurface: glassSurface ?? this.glassSurface,
     );
   }
 
   @override
-  AppSemanticColors lerp(covariant ThemeExtension<AppSemanticColors>? other, double t) {
+  AppSemanticColors lerp(
+    covariant ThemeExtension<AppSemanticColors>? other,
+    double t,
+  ) {
     if (other is! AppSemanticColors) return this;
     return AppSemanticColors(
       cardBorder: Color.lerp(cardBorder, other.cardBorder, t) ?? cardBorder,
       subtleText: Color.lerp(subtleText, other.subtleText, t) ?? subtleText,
-      mutedSurface: Color.lerp(mutedSurface, other.mutedSurface, t) ?? mutedSurface,
-      pillBackground: Color.lerp(pillBackground, other.pillBackground, t) ?? pillBackground,
-      skeletonBase: Color.lerp(skeletonBase, other.skeletonBase, t) ?? skeletonBase,
+      mutedSurface:
+          Color.lerp(mutedSurface, other.mutedSurface, t) ?? mutedSurface,
+      pillBackground:
+          Color.lerp(pillBackground, other.pillBackground, t) ?? pillBackground,
+      skeletonBase:
+          Color.lerp(skeletonBase, other.skeletonBase, t) ?? skeletonBase,
       skeletonHighlight:
-          Color.lerp(skeletonHighlight, other.skeletonHighlight, t) ?? skeletonHighlight,
+          Color.lerp(skeletonHighlight, other.skeletonHighlight, t) ??
+          skeletonHighlight,
       success: Color.lerp(success, other.success, t) ?? success,
       warning: Color.lerp(warning, other.warning, t) ?? warning,
       badgeBackground:
-          Color.lerp(badgeBackground, other.badgeBackground, t) ?? badgeBackground,
+          Color.lerp(badgeBackground, other.badgeBackground, t) ??
+          badgeBackground,
+      accentRed: Color.lerp(accentRed, other.accentRed, t) ?? accentRed,
+      glassSurface:
+          Color.lerp(glassSurface, other.glassSurface, t) ?? glassSurface,
     );
   }
 }
 
 /// 便捷上下文读取主题语义色板扩展。
 extension AppThemeContextX on BuildContext {
-  /// 读取语义配色，兜底根据当前亮度选择浅色或深色色板。
+  /// 读取当前亮度对应的语义扩展色板。
   AppSemanticColors get appColors {
     final ext = Theme.of(this).extension<AppSemanticColors>();
     if (ext != null) return ext;
@@ -124,73 +151,70 @@ extension AppThemeContextX on BuildContext {
   }
 }
 
-/// 猿视频 Material 3 主题体系（传承旧版 #3F51B5 靛蓝科技基因并演化为主色 #4F5BD5）。
+/// 猿视频极简 Studio / Cinema Material 3 主题体系。
 abstract final class AppTheme {
-  /// 继承自旧版的经典基础靛蓝参考色。
+  /// 亮色高对比主色调（墨黑）。
+  static const Color lightPrimaryInk = Color(0xFF14161D);
+
+  /// 暗色高对比主色调（纯白）。
+  static const Color darkPrimaryInk = Color(0xFFF4F5F8);
+
+  /// 品牌点缀红心高亮色。
+  static const Color accentCoral = Color(0xFFFF2E54);
+
+  /// 兼容旧引用保留的品牌辅色。
+  static const Color primaryIndigo = lightPrimaryInk;
   static const Color legacyIndigo = Color(0xFF3F51B5);
+  static const Color accentCobalt = Color(0xFF2563EB);
 
-  /// 新一代主品牌靛蓝科技色。
-  static const Color primaryIndigo = Color(0xFF4F5BD5);
-
-  /// 辅助强调天青蓝。
-  static const Color accentCobalt = Color(0xFF3B82F6);
-
-  /// 浅色主题页面冷灰底色。
-  static const Color lightBackground = Color(0xFFF4F6FA);
-
-  /// 浅色主题纯白卡片底色。
+  /// 浅色主题极简冷白画布与纯白卡片。
+  static const Color lightBackground = Color(0xFFF7F8FA);
   static const Color lightCard = Color(0xFFFFFFFF);
 
-  /// 深色主题夜色底色。
-  static const Color darkBackground = Color(0xFF0F1117);
+  /// 深色主题黑曜画布与深炭卡片。
+  static const Color darkBackground = Color(0xFF09090B);
+  static const Color darkCard = Color(0xFF14151A);
 
-  /// 深色主题卡片底色。
-  static const Color darkCard = Color(0xFF181B24);
-
-  /// 影院播放器纯黑背景常量。
+  /// 影院播放器纯黑沉浸背景与控件渐变常量。
   static const Color cinemaBlack = Color(0xFF000000);
-
-  /// 影院控件半透明浮层底色。
   static const Color cinemaOverlay = Color(0xCC11131B);
-
-  /// 影院视频遮罩渐变起止色。
   static const Color cinemaScrim = Color(0xB8000000);
 
-  /// 获取浅色主题配置。
+  /// 构建 Pure Studio Light 浅色主题。
   static ThemeData light() {
     const colorScheme = ColorScheme(
       brightness: Brightness.light,
-      primary: primaryIndigo,
+      primary: lightPrimaryInk,
       onPrimary: Color(0xFFFFFFFF),
-      primaryContainer: Color(0xFFE3E7FF),
-      onPrimaryContainer: Color(0xFF18226E),
-      secondary: Color(0xFF535D7E),
+      primaryContainer: Color(0xFFECEEF2),
+      onPrimaryContainer: Color(0xFF111318),
+      secondary: Color(0xFF525866),
       onSecondary: Color(0xFFFFFFFF),
-      secondaryContainer: Color(0xFFE7ECF8),
-      onSecondaryContainer: Color(0xFF1A223A),
-      tertiary: accentCobalt,
+      secondaryContainer: Color(0xFFF0F2F5),
+      onSecondaryContainer: Color(0xFF1F232B),
+      tertiary: accentCoral,
       onTertiary: Color(0xFFFFFFFF),
-      tertiaryContainer: Color(0xFFDBEAFE),
-      onTertiaryContainer: Color(0xFF102A56),
+      tertiaryContainer: Color(0xFFFFE4EA),
+      onTertiaryContainer: Color(0xFF7F1D32),
       error: Color(0xFFDC2626),
       onError: Color(0xFFFFFFFF),
       errorContainer: Color(0xFFFEE2E2),
       onErrorContainer: Color(0xFF7F1D1D),
       surface: lightBackground,
-      onSurface: Color(0xFF161A26),
+      onSurface: Color(0xFF111318),
       surfaceContainerLowest: lightCard,
-      surfaceContainerLow: Color(0xFFF8FAFD),
-      surfaceContainer: Color(0xFFEEF2F8),
-      surfaceContainerHigh: Color(0xFFE6ECF6),
-      surfaceContainerHighest: Color(0xFFDCE4F2),
-      onSurfaceVariant: Color(0xFF5A6378),
-      outline: Color(0xFFD0D7E5),
-      outlineVariant: Color(0xFFE6EAF2),
-      shadow: Color(0x140F172A),
-      scrim: Color(0x660F172A),
-      inverseSurface: Color(0xFF1E222E),
-      onInverseSurface: Color(0xFFF2F4F8),
-      inversePrimary: Color(0xFFBAC3FF),
+      surfaceContainerLow: Color(0xFFFAFBFD),
+      surfaceContainer: Color(0xFFF2F4F7),
+      surfaceContainerHigh: Color(0xFFECEEF3),
+      surfaceContainerHighest: Color(0xFFE5E8EE),
+      onSurfaceVariant: Color(0xFF6C7280),
+      outline: Color(0xFFD5D9E2),
+      outlineVariant: Color(0xFFEAECEF),
+      shadow: Color(0x0F09090B),
+      scrim: Color(0x6609090B),
+      inverseSurface: Color(0xFF14151A),
+      onInverseSurface: Color(0xFFF4F5F8),
+      inversePrimary: darkPrimaryInk,
     );
 
     return _buildTheme(
@@ -198,7 +222,7 @@ abstract final class AppTheme {
       semanticColors: AppSemanticColors.light,
       scaffoldBackground: lightBackground,
       cardBackground: lightCard,
-      dividerColor: const Color(0xFFE6EAF2),
+      dividerColor: const Color(0xFFEAECEF),
       overlayStyle: SystemUiOverlayStyle.dark.copyWith(
         statusBarColor: Colors.transparent,
         systemNavigationBarColor: lightCard,
@@ -206,41 +230,41 @@ abstract final class AppTheme {
     );
   }
 
-  /// 获取深色主题配置。
+  /// 构建 Obsidian Cinema Dark 深色主题。
   static ThemeData dark() {
     const colorScheme = ColorScheme(
       brightness: Brightness.dark,
-      primary: Color(0xFF7D89FF),
-      onPrimary: Color(0xFF0E1338),
-      primaryContainer: Color(0xFF28327A),
-      onPrimaryContainer: Color(0xFFE2E6FF),
-      secondary: Color(0xFFA7B2D4),
-      onSecondary: Color(0xFF161C31),
-      secondaryContainer: Color(0xFF23283B),
-      onSecondaryContainer: Color(0xFFDDE3F6),
-      tertiary: Color(0xFF60A5FA),
-      onTertiary: Color(0xFF0A1D3D),
-      tertiaryContainer: Color(0xFF1B3664),
-      onTertiaryContainer: Color(0xFFDBEAFE),
+      primary: darkPrimaryInk,
+      onPrimary: Color(0xFF09090B),
+      primaryContainer: Color(0xFF22242D),
+      onPrimaryContainer: Color(0xFFF4F5F8),
+      secondary: Color(0xFFA1A7B5),
+      onSecondary: Color(0xFF14151A),
+      secondaryContainer: Color(0xFF1B1D24),
+      onSecondaryContainer: Color(0xFFE4E6EC),
+      tertiary: Color(0xFFFF3B5C),
+      onTertiary: Color(0xFFFFFFFF),
+      tertiaryContainer: Color(0xFF3F131E),
+      onTertiaryContainer: Color(0xFFFFD6DF),
       error: Color(0xFFF87171),
       onError: Color(0xFF3F0D0D),
       errorContainer: Color(0xFF5C1919),
       onErrorContainer: Color(0xFFFEE2E2),
       surface: darkBackground,
-      onSurface: Color(0xFFF1F4FA),
-      surfaceContainerLowest: Color(0xFF0A0C10),
-      surfaceContainerLow: Color(0xFF141720),
+      onSurface: Color(0xFFF4F5F8),
+      surfaceContainerLowest: Color(0xFF09090B),
+      surfaceContainerLow: Color(0xFF101116),
       surfaceContainer: darkCard,
-      surfaceContainerHigh: Color(0xFF202431),
-      surfaceContainerHighest: Color(0xFF292E3E),
-      onSurfaceVariant: Color(0xFF97A1B7),
-      outline: Color(0xFF343B4E),
-      outlineVariant: Color(0xFF242936),
-      shadow: Color(0x4D000000),
-      scrim: Color(0x99000000),
-      inverseSurface: Color(0xFFF1F4FA),
-      onInverseSurface: Color(0xFF161A26),
-      inversePrimary: primaryIndigo,
+      surfaceContainerHigh: Color(0xFF1B1D24),
+      surfaceContainerHighest: Color(0xFF242731),
+      onSurfaceVariant: Color(0xFF8A8F9E),
+      outline: Color(0xFF2E313D),
+      outlineVariant: Color(0xFF22242D),
+      shadow: Color(0x52000000),
+      scrim: Color(0xA6000000),
+      inverseSurface: Color(0xFFF4F5F8),
+      onInverseSurface: Color(0xFF111318),
+      inversePrimary: lightPrimaryInk,
     );
 
     return _buildTheme(
@@ -248,7 +272,7 @@ abstract final class AppTheme {
       semanticColors: AppSemanticColors.dark,
       scaffoldBackground: darkBackground,
       cardBackground: darkCard,
-      dividerColor: const Color(0xFF242936),
+      dividerColor: const Color(0xFF22242D),
       overlayStyle: SystemUiOverlayStyle.light.copyWith(
         statusBarColor: Colors.transparent,
         systemNavigationBarColor: darkCard,
@@ -256,7 +280,7 @@ abstract final class AppTheme {
     );
   }
 
-  /// 构建沉浸式影院纯黑主题（供全屏播放器界面按需包裹）。
+  /// 构建全屏纯黑影院主题（供沉浸播放器界面包裹）。
   static ThemeData cinemaDark() {
     final base = dark();
     return base.copyWith(
@@ -269,16 +293,16 @@ abstract final class AppTheme {
     );
   }
 
-  /// 将 ThemeMode 枚举转换为中文名称。
+  /// 将 ThemeMode 枚举转换为中文标签。
   static String themeModeLabel(ThemeMode mode) {
     return switch (mode) {
       ThemeMode.system => '跟随系统',
-      ThemeMode.light => '浅色模式',
-      ThemeMode.dark => '深色模式',
+      ThemeMode.light => '浅色',
+      ThemeMode.dark => '深色',
     };
   }
 
-  /// 在 跟随系统 -> 浅色 -> 深色 之间循环切换主题模式。
+  /// 在 跟随系统 -> 浅色 -> 深色 之间循环切换主题。
   static ThemeMode nextThemeMode(ThemeMode current) {
     return switch (current) {
       ThemeMode.system => ThemeMode.light,
@@ -295,7 +319,7 @@ abstract final class AppTheme {
     required Color dividerColor,
     required SystemUiOverlayStyle overlayStyle,
   }) {
-    final borderSide = BorderSide(color: semanticColors.cardBorder, width: 1);
+    final hairlineBorder = BorderSide(color: semanticColors.cardBorder, width: 0.75);
 
     return ThemeData(
       useMaterial3: true,
@@ -313,9 +337,9 @@ abstract final class AppTheme {
         systemOverlayStyle: overlayStyle,
         titleTextStyle: TextStyle(
           color: colorScheme.onSurface,
-          fontSize: 18,
+          fontSize: 20,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.2,
+          letterSpacing: -0.4,
         ),
       ),
       cardTheme: CardThemeData(
@@ -324,16 +348,16 @@ abstract final class AppTheme {
         margin: EdgeInsets.zero,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: borderSide,
+          borderRadius: BorderRadius.circular(18),
+          side: hairlineBorder,
         ),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: cardBackground,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: borderSide,
+          borderRadius: BorderRadius.circular(22),
+          side: hairlineBorder,
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
@@ -345,95 +369,107 @@ abstract final class AppTheme {
       ),
       dividerTheme: DividerThemeData(
         color: dividerColor,
-        thickness: 1,
+        thickness: 0.75,
         space: 1,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: cardBackground,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        height: 66,
-        indicatorColor: colorScheme.primary.withValues(alpha: 0.14),
+        height: 60,
+        indicatorColor: Colors.transparent,
         iconTheme: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return IconThemeData(color: colorScheme.primary, size: 23);
+            return IconThemeData(color: colorScheme.onSurface, size: 23);
           }
           return IconThemeData(color: semanticColors.subtleText, size: 22);
         }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return TextStyle(
-              color: colorScheme.primary,
-              fontSize: 12,
+              color: colorScheme.onSurface,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
             );
           }
           return TextStyle(
             color: semanticColors.subtleText,
-            fontSize: 12,
+            fontSize: 11,
             fontWeight: FontWeight.w500,
           );
         }),
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: cardBackground,
-        indicatorColor: colorScheme.primary.withValues(alpha: 0.14),
-        selectedIconTheme: IconThemeData(color: colorScheme.primary, size: 24),
-        unselectedIconTheme: IconThemeData(color: semanticColors.subtleText, size: 22),
+        indicatorColor: semanticColors.mutedSurface,
+        selectedIconTheme: IconThemeData(color: colorScheme.onSurface, size: 22),
+        unselectedIconTheme: IconThemeData(
+          color: semanticColors.subtleText,
+          size: 21,
+        ),
         selectedLabelTextStyle: TextStyle(
-          color: colorScheme.primary,
-          fontSize: 12,
+          color: colorScheme.onSurface,
+          fontSize: 11.5,
           fontWeight: FontWeight.w700,
         ),
         unselectedLabelTextStyle: TextStyle(
           color: semanticColors.subtleText,
-          fontSize: 12,
+          fontSize: 11.5,
           fontWeight: FontWeight.w500,
         ),
       ),
       tabBarTheme: TabBarThemeData(
         dividerColor: Colors.transparent,
         indicatorSize: TabBarIndicatorSize.tab,
-        labelColor: colorScheme.primary,
+        labelColor: colorScheme.onSurface,
         unselectedLabelColor: semanticColors.subtleText,
         labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-        unselectedLabelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+        unselectedLabelStyle: const TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+        ),
       ),
       chipTheme: ChipThemeData(
         backgroundColor: semanticColors.mutedSurface,
-        selectedColor: colorScheme.primary.withValues(alpha: 0.15),
-        side: BorderSide(color: semanticColors.cardBorder, width: 0.8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        selectedColor: colorScheme.primary,
+        side: BorderSide.none,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         labelStyle: TextStyle(
           color: colorScheme.onSurface,
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       ),
       inputDecorationTheme: InputDecorationThemeData(
         filled: true,
         fillColor: semanticColors.mutedSurface,
         hintStyle: TextStyle(color: semanticColors.subtleText, fontSize: 14),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 12,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: semanticColors.cardBorder),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: semanticColors.cardBorder),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+          borderSide: BorderSide(color: colorScheme.primary, width: 1.2),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: colorScheme.primary,
           foregroundColor: colorScheme.onPrimary,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
@@ -441,8 +477,10 @@ abstract final class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: colorScheme.onSurface,
-          side: BorderSide(color: semanticColors.cardBorder),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          side: hairlineBorder,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
           textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
@@ -450,8 +488,11 @@ abstract final class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: colorScheme.inverseSurface,
-        contentTextStyle: TextStyle(color: colorScheme.onInverseSurface, fontSize: 13),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        contentTextStyle: TextStyle(
+          color: colorScheme.onInverseSurface,
+          fontSize: 13,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
     );
   }

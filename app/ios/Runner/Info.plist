@@ -24,20 +24,11 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
-	<!-- 允许外部网页通过 yuansp:// 唤醒应用并导入源或仓库 -->
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLName</key>
-			<string>io.github.yuansp.scheme</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>yuansp</string>
-			</array>
-		</dict>
-	</array>
+	<!-- 开启 iOS 文件应用文档共享与原地打开能力，方便用户直接导入下载目录源与本地视频 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<!-- 允许本地回环代理服务与外部第三方影视流明文 HTTP 播放 -->

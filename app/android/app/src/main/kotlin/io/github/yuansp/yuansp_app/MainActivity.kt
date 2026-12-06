@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
@@ -43,6 +44,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "scanLocalVideos" -> handleScanLocalVideos(result)
                     "requestVideoPermission" -> handleRequestVideoPermission(result)
+                    "extractVideoMeta" -> handleExtractVideoMeta(call.argument<List<String>>("paths"), result)
                     "scanDownloadSources" -> handleScanDownloadSources(result)
                     "openAllFilesAccessSettings" -> handleOpenAllFilesSettings(result)
                     else -> result.notImplemented()
@@ -247,6 +249,102 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * 在后台线程批量提取手动添加本地视频的时长、分辨率与 JPEG 首帧缩略图。
+     */
+    private fun handleExtractVideoMeta(
+        paths: List<String>?,
+        result: MethodChannel.Result,
+    ) {
+        if (paths.isNullOrEmpty()) {
+            result.success(emptyList<Map<String, Any?>>())
+            return
+        }
+        Thread {
+            val out = ArrayList<Map<String, Any?>>()
+            val thumbDir = File(cacheDir, "local_video_thumbs")
+            if (!thumbDir.exists()) {
+                thumbDir.mkdirs()
+            }
+            for (path in paths) {
+                val file = File(path)
+                if (!file.exists() || !file.isFile) continue
+                var durationMs = 0L
+                var width = 0
+                var height = 0
+                var thumbPath: String? = null
+                val modifiedSec = file.lastModified() / 1000L
+                val pathHash = path.hashCode().toUInt().toString(16)
+                val outFile = File(thumbDir, "manual_${pathHash}_${modifiedSec}.jpg")
+                if (outFile.exists() && outFile.length() > 0L) {
+                    thumbPath = outFile.absolutePath
+                }
+
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(path)
+                    durationMs = retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L
+                    width = retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+                    )?.toIntOrNull() ?: 0
+                    height = retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+                    )?.toIntOrNull() ?: 0
+
+                    if (thumbPath == null) {
+                        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                -1L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                480,
+                                640
+                            )
+                        } else {
+                            retriever.getFrameAtTime(
+                                -1L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                            )
+                        }
+                        if (bitmap != null) {
+                            try {
+                                FileOutputStream(outFile).use { fos ->
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                                    fos.flush()
+                                }
+                                if (outFile.exists() && outFile.length() > 0L) {
+                                    thumbPath = outFile.absolutePath
+                                }
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // 忽略个别损坏文件元数据读取异常
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Throwable) {}
+                }
+
+                out.add(
+                    mapOf(
+                        "path" to path,
+                        "durationMs" to durationMs,
+                        "width" to width,
+                        "height" to height,
+                        "thumbnailPath" to thumbPath,
+                    )
+                )
+            }
+            mainHandler.post {
+                result.success(out)
+            }
+        }.start()
     }
 
     /**

@@ -3,9 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ysp_engine/ysp_engine.dart';
 
+import '../../../app/theme/app_theme.dart';
 import '../../../core/providers/app_providers.dart';
 
-/// 源运行时实时日志控制台页面（支持按源 ID、日志级别及关键词实时筛选与一键复制）。
+/// 极简实时运行日志控制台：支持高对比度级别胶囊、来源胶囊弹窗筛选与关键词过滤。
 class SourceLogsPage extends ConsumerWidget {
   const SourceLogsPage({super.key});
 
@@ -104,13 +105,17 @@ class _SourceLogsViewState extends State<_SourceLogsView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
     final sourceIds = widget.logs.map((e) => e.sourceId).toSet().toList()
       ..sort();
+    final activeSource = sourceIds.contains(_selectedSourceId)
+        ? _selectedSourceId
+        : '';
     final filtered = _filteredLogs;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('源调试日志台'),
+        title: const Text('运行日志'),
         actions: [
           IconButton(
             tooltip: _autoScroll ? '关闭自动滚动' : '开启自动滚动',
@@ -126,114 +131,215 @@ class _SourceLogsViewState extends State<_SourceLogsView> {
             onPressed: () => _copyFilteredLogs(filtered),
             icon: const Icon(Icons.copy_all_rounded),
           ),
+          const SizedBox(width: 4),
         ],
       ),
       body: Column(
         children: [
+          // 顶部圆角搜索栏与来源筛选胶囊
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
             child: Row(
               children: [
                 Expanded(
-                  flex: 3,
-                  child: TextField(
-                    decoration: InputDecoration(
-                      hintText: '搜索日志关键字...',
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                  child: Container(
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: colors.mutedSurface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: colors.cardBorder, width: 0.75),
                     ),
-                    onChanged: (v) => setState(() => _keyword = v),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: colors.subtleText,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            decoration: InputDecoration(
+                              hintText: '搜索日志关键字',
+                              hintStyle: TextStyle(
+                                fontSize: 13.5,
+                                color: colors.subtleText,
+                              ),
+                              border: InputBorder.none,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                            style: const TextStyle(fontSize: 13.5),
+                            onChanged: (v) => setState(() => _keyword = v),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: sourceIds.contains(_selectedSourceId)
-                        ? _selectedSourceId
-                        : '',
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+                const SizedBox(width: 10),
+                PopupMenuButton<String>(
+                  tooltip: '筛选来源',
+                  onSelected: (v) => setState(() => _selectedSourceId = v),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  position: PopupMenuPosition.under,
+                  itemBuilder: (ctx) => [
+                    PopupMenuItem(
+                      value: '',
+                      child: Row(
+                        children: [
+                          Icon(
+                            activeSource.isEmpty
+                                ? Icons.check_rounded
+                                : Icons.layers_outlined,
+                            size: 17,
+                          ),
+                          const SizedBox(width: 8),
+                          const Text('全部来源'),
+                        ],
                       ),
                     ),
-                    items: [
-                      const DropdownMenuItem(value: '', child: Text('全部源')),
-                      ...sourceIds.map(
-                        (id) => DropdownMenuItem(
-                          value: id,
-                          child: Text(id, overflow: TextOverflow.ellipsis),
+                    for (final id in sourceIds)
+                      PopupMenuItem(
+                        value: id,
+                        child: Row(
+                          children: [
+                            Icon(
+                              activeSource == id
+                                  ? Icons.check_rounded
+                                  : Icons.dns_outlined,
+                              size: 17,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(id, overflow: TextOverflow.ellipsis),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                    onChanged: (v) =>
-                        setState(() => _selectedSourceId = v ?? ''),
+                  ],
+                  child: Container(
+                    height: 40,
+                    constraints: const BoxConstraints(maxWidth: 140),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: colors.mutedSurface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: colors.cardBorder, width: 0.75),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            activeSource.isEmpty ? '全部来源' : activeSource,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: colors.subtleText,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
             ),
           ),
+
+          // 高对比度日志级别胶囊条（淘汰黑底黑字的 Material FilterChip）
           SizedBox(
             height: 42,
             child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               scrollDirection: Axis.horizontal,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: FilterChip(
-                    label: Text('全部 (${widget.logs.length})'),
-                    selected: _selectedLevel == null,
-                    onSelected: (_) => setState(() => _selectedLevel = null),
-                  ),
+                _LogFilterCapsule(
+                  label: '全部 (${widget.logs.length})',
+                  selected: _selectedLevel == null,
+                  onTap: () => setState(() => _selectedLevel = null),
                 ),
-                ...SourceLogLevel.values.map((lvl) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: FilterChip(
-                      label: Text(_levelLabel(lvl)),
-                      selected: _selectedLevel == lvl,
-                      onSelected: (_) => setState(
-                        () => _selectedLevel = _selectedLevel == lvl ? null : lvl,
-                      ),
+                for (final lvl in SourceLogLevel.values) ...[
+                  const SizedBox(width: 8),
+                  _LogFilterCapsule(
+                    label: _levelLabel(lvl),
+                    selected: _selectedLevel == lvl,
+                    onTap: () => setState(
+                      () => _selectedLevel = _selectedLevel == lvl ? null : lvl,
                     ),
-                  );
-                }),
+                  ),
+                ],
               ],
             ),
           ),
-          const Divider(height: 1),
+          Divider(height: 1, color: colors.cardBorder),
+
           Expanded(
             child: filtered.isEmpty
                 ? Center(
-                    child: Text(
-                      widget.logs.isEmpty
-                          ? '暂无源运行日志，访问源首页或触发解析后将实时呈现排错输出'
-                          : '当前筛选条件下无匹配日志',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 62,
+                            height: 62,
+                            decoration: BoxDecoration(
+                              color: colors.mutedSurface,
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Icon(
+                              Icons.receipt_long_outlined,
+                              size: 28,
+                              color: colors.subtleText,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            widget.logs.isEmpty ? '暂无运行日志' : '无匹配日志',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.logs.isEmpty
+                                ? '连接视频源或播放网络媒体后将在此记录诊断信息'
+                                : '请尝试调整筛选条件或搜索关键词',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.subtleText,
+                            ),
+                          ),
+                        ],
                       ),
-                      textAlign: TextAlign.center,
                     ),
                   )
                 : ListView.separated(
                     controller: _scrollController,
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(14),
                     itemCount: filtered.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (ctx, idx) {
                       final entry = filtered[idx];
                       final color = _levelColor(entry.level, theme);
                       return Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.all(11),
                         decoration: BoxDecoration(
                           color: color.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: color.withValues(alpha: 0.28),
                           ),
@@ -246,11 +352,11 @@ class _SourceLogsViewState extends State<_SourceLogsView> {
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 6,
-                                    vertical: 1,
+                                    vertical: 1.5,
                                   ),
                                   decoration: BoxDecoration(
                                     color: color.withValues(alpha: 0.18),
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(5),
                                   ),
                                   child: Text(
                                     _levelLabel(entry.level),
@@ -262,13 +368,16 @@ class _SourceLogsViewState extends State<_SourceLogsView> {
                                   ),
                                 ),
                                 const SizedBox(width: 8),
-                                Text(
-                                  entry.sourceId,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
+                                Expanded(
+                                  child: Text(
+                                    entry.sourceId,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
                                 ),
-                                const Spacer(),
                                 Text(
                                   _formatTimestamp(entry.timestamp),
                                   style: theme.textTheme.labelSmall?.copyWith(
@@ -278,7 +387,7 @@ class _SourceLogsViewState extends State<_SourceLogsView> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 5),
+                            const SizedBox(height: 6),
                             SelectableText(
                               entry.message,
                               style: const TextStyle(
@@ -314,5 +423,43 @@ class _SourceLogsViewState extends State<_SourceLogsView> {
       SourceLogLevel.warn => Colors.orange,
       SourceLogLevel.error => Colors.red,
     };
+  }
+}
+
+class _LogFilterCapsule extends StatelessWidget {
+  const _LogFilterCapsule({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? theme.colorScheme.primary : colors.mutedSurface,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? theme.colorScheme.onPrimary : colors.subtleText,
+            fontSize: 12.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+      ),
+    );
   }
 }

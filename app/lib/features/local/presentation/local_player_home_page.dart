@@ -16,7 +16,6 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/storage/device_storage_service.dart';
 import '../../../shared/widgets/media_cover_image.dart';
 import '../../../shared/widgets/state_views.dart';
-import '../../sources/widgets/download_source_scanner_sheet.dart';
 
 /// 单个远程解析源在首页中的缓存状态（切换标签或切回本地时不丢失数据）。
 class _RemoteSourceFeedState {
@@ -169,48 +168,8 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
     }
   }
 
-  Future<void> _openDownloadScanner() async {
-    final importedId = await showModalBottomSheet<String?>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => const DownloadSourceScannerSheet(),
-    );
-    if (!mounted) return;
-    if (importedId != null && importedId.isNotEmpty) {
-      _selectSourceTab(importedId);
-    }
-  }
-
-  Future<void> _pickLocalSourceFile() async {
-    try {
-      final files = await FilePicker.pickFiles(
-        dialogTitle: '选择本地解析源（.ysp.json / .json / .js）',
-        type: FileType.custom,
-        allowedExtensions: const ['json', 'js'],
-      );
-      if (files.isEmpty) return;
-      final path = files.first.path;
-      if (path == null || path.isEmpty) return;
-
-      final parsed = await ref
-          .read(deviceStorageServiceProvider)
-          .parseLocalSourceFile(path);
-      if (!mounted) return;
-      await context.push<bool>(
-        AppRoutePaths.sourcePreview,
-        extra: SourceImportPreviewArgs(
-          manifest: parsed.manifest,
-          rawContent: parsed.rawContent,
-          filePath: path,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('解析源文件失败：$e')),
-      );
-    }
+  void _openVideoSourcesHub() {
+    context.push(AppRoutePaths.sources);
   }
 
   void _selectSourceTab(
@@ -483,14 +442,8 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
 
   void _handleMenuAction(String action) {
     switch (action) {
-      case 'scan_sources':
-        _openDownloadScanner();
-        break;
-      case 'pick_source':
-        _pickLocalSourceFile();
-        break;
-      case 'manage_sources':
-        context.push(AppRoutePaths.sources);
+      case 'video_sources':
+        _openVideoSourcesHub();
         break;
       case 'add_local_videos':
         _pickManualVideos();
@@ -604,7 +557,7 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                next ? '已显示已隐藏的解析源' : '已隐藏私密解析源',
+                                next ? '已显示全部隐藏来源' : '已隐藏私密来源',
                               ),
                             ),
                           );
@@ -682,24 +635,10 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
                         position: PopupMenuPosition.under,
                         itemBuilder: (ctx) => [
                           const PopupMenuItem(
-                            value: 'scan_sources',
+                            value: 'video_sources',
                             child: _MenuEntryRow(
-                              icon: Icons.qr_code_scanner_rounded,
-                              label: '扫描下载目录导入源',
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'pick_source',
-                            child: _MenuEntryRow(
-                              icon: Icons.folder_open_rounded,
-                              label: '从本地文件选择导入源',
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'manage_sources',
-                            child: _MenuEntryRow(
-                              icon: Icons.hub_outlined,
-                              label: '管理解析源',
+                              icon: Icons.dns_outlined,
+                              label: '视频源',
                             ),
                           ),
                           const PopupMenuDivider(),
@@ -797,7 +736,7 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
                       ],
                       const SizedBox(width: 8),
                       _SourceImportPill(
-                        onTap: _openDownloadScanner,
+                        onTap: _openVideoSourcesHub,
                       ),
                     ],
                   ),
@@ -859,7 +798,7 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
                       permissionDenied: _permissionDenied,
                       onRequestPermission: _requestPermissionAndScan,
                       onPickFiles: _pickManualVideos,
-                      onGoSources: _openDownloadScanner,
+                      onGoSources: _openVideoSourcesHub,
                     ),
                   )
                 else if (_isGridMode)
@@ -1206,7 +1145,7 @@ class _SourceImportPill extends StatelessWidget {
             Icon(Icons.add_rounded, size: 15, color: colors.subtleText),
             const SizedBox(width: 3),
             Text(
-              '导入',
+              '添加',
               style: TextStyle(
                 color: colors.subtleText,
                 fontSize: 12.5,
@@ -1759,7 +1698,7 @@ class _LocalEmptyState extends StatelessWidget {
               Text(
                 permissionDenied
                     ? '开启本地媒体访问权限后，即可用短视频沉浸手势流畅刷看设备里的全部视频。'
-                    : '你可以挑选手机相册或文件夹里的视频文件，也可以在顶部点击「+ 导入」扫描下载目录扩展源。',
+                    : '你可以挑选本机视频文件，或前往「视频源」添加 NAS、局域网与私有云媒体库。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.subtleText,
@@ -1794,7 +1733,7 @@ class _LocalEmptyState extends StatelessWidget {
               TextButton(
                 onPressed: onGoSources,
                 child: Text(
-                  '扫描下载目录导入扩展源 →',
+                  '前往添加视频源 →',
                   style: TextStyle(color: colors.subtleText),
                 ),
               ),

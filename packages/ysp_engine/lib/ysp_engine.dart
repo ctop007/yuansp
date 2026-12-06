@@ -9,6 +9,7 @@ export 'src/contracts/source_execution_service.dart';
 export 'src/executors/catalog_source_executor.dart';
 export 'src/executors/cms_v10_source_executor.dart';
 export 'src/executors/declarative_rule_executor.dart';
+export 'src/executors/network_media_source_executor.dart';
 export 'src/executors/script_js_executor.dart';
 export 'src/executors/source_executor.dart';
 export 'src/services/dlna_cast_service_impl.dart';

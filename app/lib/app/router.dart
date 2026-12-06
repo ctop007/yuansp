@@ -53,8 +53,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final args = _extractExtra<SourceFeedRouteArgs>(state);
           if (args == null) {
             return const _RouteFallbackPage(
-              title: '缺少解析源参数',
-              message: '未接收到有效的解析源信息，请从「解析源管理」页面重新打开。',
+              title: '缺少视频源参数',
+              message: '未接收到有效的视频源信息，请从「视频源」页面重新打开。',
             );
           }
           return SourceFeedPage(args: args);
@@ -67,8 +67,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final args = _extractExtra<SourceImportPreviewArgs>(state);
           if (args == null) {
             return const _RouteFallbackPage(
-              title: '缺少导入参数',
-              message: '未接收到有效的本地源配置文件，请重新扫描下载目录选择。',
+              title: '缺少配置参数',
+              message: '未接收到有效的配置文件，请从「视频源」重新选择。',
             );
           }
           return SourceImportPreviewPage(args: args);

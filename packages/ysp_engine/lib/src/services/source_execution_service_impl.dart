@@ -11,6 +11,7 @@ import '../contracts/source_execution_service.dart';
 import '../executors/catalog_source_executor.dart';
 import '../executors/cms_v10_source_executor.dart';
 import '../executors/declarative_rule_executor.dart';
+import '../executors/network_media_source_executor.dart';
 import '../executors/script_js_executor.dart';
 import '../executors/source_executor.dart';
 import '../utils/danmaku_parser.dart';
@@ -60,6 +61,7 @@ class SourceExecutionServiceImpl implements SourceExecutionService {
     );
 
     _catalogExecutor = CatalogSourceExecutor(_context);
+    _networkExecutor = NetworkMediaSourceExecutor(_context);
     _cmsExecutor = CmsV10SourceExecutor(_context);
     _ruleExecutor = DeclarativeRuleExecutor(_context);
     _jsExecutor = ScriptJsExecutor(
@@ -86,6 +88,7 @@ class SourceExecutionServiceImpl implements SourceExecutionService {
 
   late final SourceExecutionContext _context;
   late final CatalogSourceExecutor _catalogExecutor;
+  late final NetworkMediaSourceExecutor _networkExecutor;
   late final CmsV10SourceExecutor _cmsExecutor;
   late final DeclarativeRuleExecutor _ruleExecutor;
   late final ScriptJsExecutor _jsExecutor;
@@ -497,6 +500,7 @@ class SourceExecutionServiceImpl implements SourceExecutionService {
   Future<void> clearSourceCache(String sourceId) async {
     await _handleClearKv(sourceId);
     await _catalogExecutor.clearSourceCache(sourceId);
+    await _networkExecutor.clearSourceCache(sourceId);
     await _cmsExecutor.clearSourceCache(sourceId);
     await _ruleExecutor.clearSourceCache(sourceId);
     await _jsExecutor.clearSourceCache(sourceId);
@@ -508,6 +512,7 @@ class SourceExecutionServiceImpl implements SourceExecutionService {
     if (_disposed) return;
     _disposed = true;
     await _catalogExecutor.dispose();
+    await _networkExecutor.dispose();
     await _cmsExecutor.dispose();
     await _ruleExecutor.dispose();
     await _jsExecutor.dispose();
@@ -518,6 +523,9 @@ class SourceExecutionServiceImpl implements SourceExecutionService {
   }
 
   SourceExecutor _executorFor(SourceManifest source) {
+    if (NetworkMediaSourceExecutor.handlesSource(source)) {
+      return _networkExecutor;
+    }
     return switch (source.engineType) {
       SourceEngineType.catalog => _catalogExecutor,
       SourceEngineType.cms => _cmsExecutor,

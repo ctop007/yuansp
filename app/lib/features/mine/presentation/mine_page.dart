@@ -14,7 +14,7 @@ import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/settings/app_settings.dart';
 
-/// 二级极简「设置」页：支持亮暗外观主题实时切换、播放偏好设置、直链播放、调试日志及纯本地备份恢复。
+/// 二级极简「设置」页：支持亮暗外观主题实时切换、播放偏好、直链播放、诊断日志及本地备份恢复。
 class MinePage extends ConsumerStatefulWidget {
   const MinePage({super.key});
 
@@ -52,7 +52,7 @@ class _MinePageState extends ConsumerState<MinePage> {
       PaintingBinding.instance.imageCache.clearLiveImages();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已清理本地图片缓存与代理临时文件')),
+          const SnackBar(content: Text('已清理图片与代理临时缓存')),
         );
       }
     } catch (e) {
@@ -83,14 +83,14 @@ class _MinePageState extends ConsumerState<MinePage> {
       final stamp =
           '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
       final saved = await FilePicker.saveFile(
-        dialogTitle: '保存本地全量备份文件',
-        fileName: 'yuansp_backup_$stamp.ysp-backup.json',
+        dialogTitle: '保存本地备份文件',
+        fileName: 'yuansp_backup_$stamp.json',
         bytes: bytes,
         mimeType: 'application/json',
       );
       if (saved != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('本地配置与源备份已保存')),
+          const SnackBar(content: Text('配置与观看记录备份已保存')),
         );
       }
     } catch (e) {
@@ -107,7 +107,7 @@ class _MinePageState extends ConsumerState<MinePage> {
   Future<void> _importBackup() async {
     try {
       final files = await FilePicker.pickFiles(
-        dialogTitle: '选择备份 JSON 文件',
+        dialogTitle: '选择备份文件',
         type: FileType.custom,
         allowedExtensions: const ['json'],
       );
@@ -122,7 +122,7 @@ class _MinePageState extends ConsumerState<MinePage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '恢复完成：源 ${report.sourcesCount} 个，历史 ${report.historiesCount} 条',
+            '恢复完成：视频源 ${report.sourcesCount} 个，历史 ${report.historiesCount} 条',
           ),
         ),
       );
@@ -136,11 +136,11 @@ class _MinePageState extends ConsumerState<MinePage> {
 
   Future<void> _openDirectUrlDialog() async {
     final urlCtrl = TextEditingController();
-    final titleCtrl = TextEditingController(text: '本地 / 网络直链播放');
+    final titleCtrl = TextEditingController(text: '网络媒体直链');
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('流媒体直链播放'),
+        title: const Text('直链播放'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -156,7 +156,7 @@ class _MinePageState extends ConsumerState<MinePage> {
               controller: urlCtrl,
               autofocus: true,
               decoration: const InputDecoration(
-                labelText: '流媒体地址（MP4 / M3U8）',
+                labelText: '媒体链接（MP4 / M3U8）',
                 hintText: 'https://...',
                 isDense: true,
               ),
@@ -198,6 +198,9 @@ class _MinePageState extends ConsumerState<MinePage> {
     final colors = context.appColors;
     final settings =
         ref.watch(appSettingsProvider).value ?? const AppSettings();
+    final activeSpeed = [1.5, 2.0, 3.0].contains(settings.longPressSpeed)
+        ? settings.longPressSpeed
+        : 2.0;
 
     return Scaffold(
       appBar: AppBar(
@@ -245,7 +248,7 @@ class _MinePageState extends ConsumerState<MinePage> {
                   ),
                   child: Row(
                     children: [
-                      _ThemeSegmentOption(
+                      _SegmentOptionPill(
                         label: '跟随系统',
                         icon: Icons.brightness_auto_rounded,
                         selected: settings.themeMode == ThemeMode.system,
@@ -253,7 +256,7 @@ class _MinePageState extends ConsumerState<MinePage> {
                           (s) => s.copyWith(themeMode: ThemeMode.system),
                         ),
                       ),
-                      _ThemeSegmentOption(
+                      _SegmentOptionPill(
                         label: '浅色',
                         icon: Icons.light_mode_rounded,
                         selected: settings.themeMode == ThemeMode.light,
@@ -261,7 +264,7 @@ class _MinePageState extends ConsumerState<MinePage> {
                           (s) => s.copyWith(themeMode: ThemeMode.light),
                         ),
                       ),
-                      _ThemeSegmentOption(
+                      _SegmentOptionPill(
                         label: '深色',
                         icon: Icons.dark_mode_rounded,
                         selected: settings.themeMode == ThemeMode.dark,
@@ -278,14 +281,23 @@ class _MinePageState extends ConsumerState<MinePage> {
 
           const SizedBox(height: 20),
 
-          // 播放与手势体验分组
+          // 播放与手势体验分组（文案精炼、绝无孤字折行与文字截断）
           const _SectionLabel(label: '播放体验'),
           const SizedBox(height: 8),
           _GroupedCard(
             children: [
               SwitchListTile.adaptive(
-                title: const Text('短视频默认铺满画面'),
-                subtitle: const Text('开启后自动裁切黑边以全屏铺满播放'),
+                title: const Text(
+                  '默认铺满画面',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '自动裁切黑边填满屏幕',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 value: settings.preferShortCoverFit,
                 onChanged: (v) => _update(
                   (s) => s.copyWith(preferShortCoverFit: v),
@@ -293,38 +305,68 @@ class _MinePageState extends ConsumerState<MinePage> {
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
               SwitchListTile.adaptive(
-                title: const Text('多集短剧播完自动连播下一集'),
+                title: const Text(
+                  '自动连播下一集',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '分集视频播完后无缝续播',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 value: settings.autoPlayNext,
                 onChanged: (v) => _update(
                   (s) => s.copyWith(autoPlayNext: v),
                 ),
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
-              ListTile(
-                title: const Text(
-                  '长按快进倍速',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: SegmentedButton<double>(
-                  showSelectedIcon: false,
-                  style: SegmentedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  segments: const [
-                    ButtonSegment(value: 1.5, label: Text('1.5x')),
-                    ButtonSegment(value: 2.0, label: Text('2.0x')),
-                    ButtonSegment(value: 3.0, label: Text('3.0x')),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '长按快进倍速',
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            fontSize: 15.5,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${activeSpeed}x',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.subtleText,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: colors.mutedSurface,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          for (final speed in const [1.5, 2.0, 3.0])
+                            _SegmentOptionPill(
+                              label: '${speed}x',
+                              selected: activeSpeed == speed,
+                              verticalPadding: 7,
+                              onTap: () => _update(
+                                (s) => s.copyWith(longPressSpeed: speed),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ],
-                  selected: {
-                    [1.5, 2.0, 3.0].contains(settings.longPressSpeed)
-                        ? settings.longPressSpeed
-                        : 2.0,
-                  },
-                  onSelectionChanged: (val) => _update(
-                    (s) => s.copyWith(longPressSpeed: val.first),
-                  ),
                 ),
               ),
             ],
@@ -332,30 +374,58 @@ class _MinePageState extends ConsumerState<MinePage> {
 
           const SizedBox(height: 20),
 
-          // 本地工具与数据备份
+          // 工具与数据分组
           const _SectionLabel(label: '工具与数据'),
           const SizedBox(height: 8),
           _GroupedCard(
             children: [
               ListTile(
                 leading: const Icon(Icons.link_rounded),
-                title: const Text('流媒体直链播放'),
-                subtitle: const Text('临时打开一条 MP4 / M3U8 地址'),
+                title: const Text(
+                  '直链播放',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '打开单条 MP4 或 M3U8 链接',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded, size: 20),
                 onTap: _openDirectUrlDialog,
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
               ListTile(
                 leading: const Icon(Icons.terminal_rounded),
-                title: const Text('源运行调试日志'),
+                title: const Text(
+                  '运行日志',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '查看连接与播放诊断记录',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded, size: 20),
                 onTap: () => context.push(AppRoutePaths.sourceLogs),
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
               ListTile(
                 leading: const Icon(Icons.upload_file_outlined),
-                title: const Text('导出本地备份'),
-                subtitle: const Text('生成 .ysp-backup.json 备份文件'),
+                title: const Text(
+                  '导出备份',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '保存当前配置与观看记录',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 trailing: _backingUp
                     ? const SizedBox(
                         width: 16,
@@ -368,14 +438,34 @@ class _MinePageState extends ConsumerState<MinePage> {
               const Divider(height: 1, indent: 16, endIndent: 16),
               ListTile(
                 leading: const Icon(Icons.restore_rounded),
-                title: const Text('从本地备份文件恢复'),
+                title: const Text(
+                  '恢复备份',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '从本地备份文件导入还原',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded, size: 20),
                 onTap: _importBackup,
               ),
               const Divider(height: 1, indent: 16, endIndent: 16),
               ListTile(
                 leading: const Icon(Icons.cleaning_services_outlined),
-                title: const Text('清理图片与本地代理缓存'),
+                title: const Text(
+                  '清理缓存',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '释放图片与临时缓存空间',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.subtleText, fontSize: 12.5),
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded, size: 20),
                 onTap: _clearCaches,
               ),
@@ -387,7 +477,7 @@ class _MinePageState extends ConsumerState<MinePage> {
           // 极简关于信息
           Center(
             child: Text(
-              '猿视频 YuanSP $_versionLabel · 纯本地视频播放器与离线自选源框架',
+              '猿视频 YuanSP $_versionLabel · 本地与局域网多媒体播放器',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.subtleText,
                 fontSize: 11.5,
@@ -400,18 +490,20 @@ class _MinePageState extends ConsumerState<MinePage> {
   }
 }
 
-class _ThemeSegmentOption extends StatelessWidget {
-  const _ThemeSegmentOption({
+class _SegmentOptionPill extends StatelessWidget {
+  const _SegmentOptionPill({
     required this.label,
-    required this.icon,
     required this.selected,
     required this.onTap,
+    this.icon,
+    this.verticalPadding = 9,
   });
 
   final String label;
-  final IconData icon;
+  final IconData? icon;
   final bool selected;
   final VoidCallback onTap;
+  final double verticalPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -423,12 +515,12 @@ class _ThemeSegmentOption extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(vertical: 9),
+          padding: EdgeInsets.symmetric(vertical: verticalPadding),
           decoration: BoxDecoration(
             color: selected
                 ? theme.colorScheme.surfaceContainerLowest
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(10),
             boxShadow: selected
                 ? [
                     BoxShadow(
@@ -442,14 +534,16 @@ class _ThemeSegmentOption extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                icon,
-                size: 16,
-                color: selected
-                    ? theme.colorScheme.onSurface
-                    : colors.subtleText,
-              ),
-              const SizedBox(width: 5),
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 16,
+                  color: selected
+                      ? theme.colorScheme.onSurface
+                      : colors.subtleText,
+                ),
+                const SizedBox(width: 5),
+              ],
               Text(
                 label,
                 style: TextStyle(

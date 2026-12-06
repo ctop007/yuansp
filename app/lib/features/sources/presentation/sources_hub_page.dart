@@ -7,13 +7,15 @@ import 'package:ysp_protocol/ysp_protocol.dart';
 import '../../../app/theme/app_theme.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
+import '../widgets/add_network_source_sheet.dart';
 import '../widgets/download_source_scanner_sheet.dart';
 
-/// 二级解析源管理中心：仅通过“扫描下载目录”或“本地挑选文件”导入扩展解析源。
+/// 二级「视频源」中心：优先展示 NAS / WebDAV / SMB / FTP / Emby / Jellyfin / Plex / M3U 等正规协议，
+/// 将 JS 脚本与 JSON 解析置于底部「高级扩展」中提高使用门槛。
 class SourcesHubPage extends ConsumerWidget {
   const SourcesHubPage({super.key});
 
-  Future<void> _openDownloadScanner(BuildContext context) async {
+  Future<void> _openScanner(BuildContext context) async {
     await showModalBottomSheet<String?>(
       context: context,
       isScrollControlled: true,
@@ -22,12 +24,17 @@ class SourcesHubPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _pickLocalSourceFile(BuildContext context, WidgetRef ref) async {
+  Future<void> _pickScriptOrJsonFile(
+    BuildContext context,
+    WidgetRef ref, {
+    required List<String> allowedExtensions,
+    required String dialogTitle,
+  }) async {
     try {
       final files = await FilePicker.pickFiles(
-        dialogTitle: '选择本地解析源（.ysp.json / .json / .js）',
+        dialogTitle: dialogTitle,
         type: FileType.custom,
-        allowedExtensions: const ['json', 'js'],
+        allowedExtensions: allowedExtensions,
       );
       if (files.isEmpty) return;
       final path = files.first.path;
@@ -48,9 +55,89 @@ class SourcesHubPage extends ConsumerWidget {
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('解析源文件失败：$e')),
+        SnackBar(content: Text('读取配置失败：$e')),
       );
     }
+  }
+
+  /// 点击底部高级扩展（JS 脚本 / JSON 解析）时，弹出简洁的本地方式选择面板。
+  Future<void> _openAdvancedExtensionSheet(
+    BuildContext context,
+    WidgetRef ref, {
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required List<String> extensions,
+  }) async {
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: colors.cardBorder,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 19),
+                  const SizedBox(width: 8),
+                  Text(
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.subtleText,
+                ),
+              ),
+              const SizedBox(height: 14),
+              ListTile(
+                leading: const Icon(Icons.qr_code_scanner_rounded),
+                title: const Text('扫描视频源'),
+                subtitle: const Text('自动检索本机可用配置'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openScanner(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.folder_open_rounded),
+                title: const Text('从本地选择文件'),
+                subtitle: Text('支持 ${extensions.map((e) => '.$e').join(' / ')}'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickScriptOrJsonFile(
+                    context,
+                    ref,
+                    allowedExtensions: extensions,
+                    dialogTitle: '选择 $title 文件',
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _showSourceActions(
@@ -100,7 +187,7 @@ class SourcesHubPage extends ConsumerWidget {
               const SizedBox(height: 14),
               ListTile(
                 leading: const Icon(Icons.play_circle_outline_rounded),
-                title: const Text('在首页切到此源'),
+                title: const Text('在首页查看'),
                 onTap: () {
                   Navigator.pop(ctx);
                   ref
@@ -115,7 +202,7 @@ class SourcesHubPage extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.code_rounded),
-                title: const Text('查看源码与编辑'),
+                title: const Text('查看与编辑配置'),
                 onTap: () {
                   Navigator.pop(ctx);
                   context.push(
@@ -131,7 +218,7 @@ class SourcesHubPage extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.terminal_rounded),
-                title: const Text('查看运行日志'),
+                title: const Text('运行日志'),
                 onTap: () {
                   Navigator.pop(ctx);
                   context.push(AppRoutePaths.sourceLogs);
@@ -139,7 +226,7 @@ class SourcesHubPage extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.cleaning_services_outlined),
-                title: const Text('清除源本地缓存'),
+                title: const Text('清除缓存'),
                 onTap: () async {
                   Navigator.pop(ctx);
                   await ref
@@ -147,7 +234,7 @@ class SourcesHubPage extends ConsumerWidget {
                       .clearSourceCache(entry.manifest.id);
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已清空该源持久化缓存')),
+                    const SnackBar(content: Text('已清空该视频源缓存')),
                   );
                 },
               ),
@@ -157,7 +244,7 @@ class SourcesHubPage extends ConsumerWidget {
                       ? Icons.visibility_outlined
                       : Icons.visibility_off_outlined,
                 ),
-                title: Text(isHidden ? '取消隐藏' : '隐藏此源（长按标题可显示）'),
+                title: Text(isHidden ? '取消隐藏' : '隐藏此视频源'),
                 onTap: () async {
                   Navigator.pop(ctx);
                   await db.setSourceHidden(entry.manifest.id, !isHidden);
@@ -169,7 +256,7 @@ class SourcesHubPage extends ConsumerWidget {
                   color: theme.colorScheme.error,
                 ),
                 title: Text(
-                  '删除此源',
+                  '移除此视频源',
                   style: TextStyle(color: theme.colorScheme.error),
                 ),
                 onTap: () async {
@@ -177,9 +264,8 @@ class SourcesHubPage extends ConsumerWidget {
                   final confirmed = await showDialog<bool>(
                     context: context,
                     builder: (dCtx) => AlertDialog(
-                      title: const Text('删除解析源'),
-                      content:
-                          Text('确定删除「${entry.manifest.name}」吗？删除后需重新从本地文件导入。'),
+                      title: const Text('移除视频源'),
+                      content: Text('确定移除「${entry.manifest.name}」吗？'),
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.pop(dCtx, false),
@@ -187,7 +273,7 @@ class SourcesHubPage extends ConsumerWidget {
                         ),
                         FilledButton(
                           onPressed: () => Navigator.pop(dCtx, true),
-                          child: const Text('删除'),
+                          child: const Text('移除'),
                         ),
                       ],
                     ),
@@ -210,16 +296,13 @@ class SourcesHubPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
     final colors = context.appColors;
     final showHidden =
         ref.watch(appSettingsProvider).value?.showHiddenSources ?? false;
-    final allSources = ref.watch(allInstalledSourcesProvider);
-    final visible = allSources.whenData(
-      (list) => list
-          .where((e) => showHidden || !e.record.isHidden)
-          .toList(growable: false),
-    );
+    final allSources = ref.watch(allInstalledSourcesProvider).value ?? const [];
+    final visible = allSources
+        .where((e) => showHidden || !e.record.isHidden)
+        .toList(growable: false);
 
     return Scaffold(
       appBar: AppBar(
@@ -235,14 +318,14 @@ class SourcesHubPage extends ConsumerWidget {
                 false);
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text(next ? '已显示已隐藏的解析源' : '已隐藏私密解析源'),
+                content: Text(next ? '已显示全部隐藏来源' : '已隐藏私密来源'),
               ),
             );
           },
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('解析源管理'),
+              const Text('视频源'),
               if (showHidden) ...[
                 const SizedBox(width: 8),
                 Container(
@@ -257,178 +340,246 @@ class SourcesHubPage extends ConsumerWidget {
             ],
           ),
         ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.icon(
-              onPressed: () => _openDownloadScanner(context),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-              ),
-              icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
-              label: const Text('扫描导入'),
-            ),
-          ),
-        ],
       ),
-      body: visible.when(
-        loading: () => const Center(
-          child: CircularProgressIndicator(strokeWidth: 2.2),
-        ),
-        error: (err, _) => Center(child: Text('读取源列表失败：$err')),
-        data: (entries) {
-          if (entries.isEmpty) {
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 340),
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 68,
-                        height: 68,
-                        decoration: BoxDecoration(
-                          color: colors.mutedSurface,
-                          borderRadius: BorderRadius.circular(22),
-                        ),
-                        child: Icon(
-                          Icons.qr_code_scanner_rounded,
-                          size: 32,
-                          color: theme.colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Text(
-                        '尚未添加解析源',
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '本应用不提供任何线上导入入口。请将 .ysp.json 或 .js 解析源下载到手机 Download 目录后，点击下方按钮扫描导入。',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.subtleText,
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: () => _openDownloadScanner(context),
-                          icon: const Icon(
-                            Icons.qr_code_scanner_rounded,
-                            size: 18,
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
+        children: [
+          // 已添加的视频源列表（存在时展示）
+          if (visible.isNotEmpty) ...[
+            const _HubSectionHeader(title: '已添加'),
+            const SizedBox(height: 8),
+            for (var i = 0; i < visible.length; i++) ...[
+              _InstalledSourceCard(
+                entry: visible[i],
+                onTap: () {
+                  ref
+                      .read(activeSourceIdProvider.notifier)
+                      .select(visible[i].manifest.id);
+                  if (context.canPop()) {
+                    context.pop();
+                  } else {
+                    context.go(AppRoutePaths.home);
+                  }
+                },
+                onLongPress: () =>
+                    _showSourceActions(context, ref, visible[i]),
+                onMoreTap: () => _showSourceActions(context, ref, visible[i]),
+                onSearchTap: (visible[i].manifest.capabilities.isEmpty ||
+                        visible[i]
+                            .manifest
+                            .capabilities
+                            .contains(SourceCapability.search))
+                    ? () {
+                        context.push(
+                          AppRoutePaths.search,
+                          extra: SearchRouteArgs(
+                            initialSourceId: visible[i].manifest.id,
                           ),
-                          label: const Text('扫描下载目录导入'),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton(
-                          onPressed: () => _pickLocalSourceFile(context, ref),
-                          child: const Text('从本地文件选择器导入'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                        );
+                      }
+                    : null,
               ),
-            );
-          }
+              const SizedBox(height: 10),
+            ],
+            const SizedBox(height: 12),
+          ],
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-            children: [
-              for (var i = 0; i < entries.length; i++) ...[
-                _SourceModuleCard(
-                  entry: entries[i],
-                  onTap: () {
-                    ref
-                        .read(activeSourceIdProvider.notifier)
-                        .select(entries[i].manifest.id);
-                    if (context.canPop()) {
-                      context.pop();
-                    } else {
-                      context.go(AppRoutePaths.home);
+          // 正规合法合规网络存储与媒体库协议列表
+          const _HubSectionHeader(title: '网络存储与媒体库'),
+          const SizedBox(height: 8),
+          _ProtocolGroupCard(
+            items: [
+              for (final proto in NetworkSourceProtocol.values)
+                _ProtocolEntryItem(
+                  icon: proto.icon,
+                  title: proto.title,
+                  subtitle: proto.subtitle,
+                  onTap: () async {
+                    final addedId = await showAddNetworkSourceSheet(
+                      context,
+                      proto,
+                    );
+                    if (addedId != null && context.mounted) {
+                      if (context.canPop()) {
+                        context.pop();
+                      }
                     }
                   },
-                  onLongPress: () =>
-                      _showSourceActions(context, ref, entries[i]),
-                  onMoreTap: () =>
-                      _showSourceActions(context, ref, entries[i]),
-                  onSearchTap: (entries[i].manifest.capabilities.isEmpty ||
-                          entries[i]
-                              .manifest
-                              .capabilities
-                              .contains(SourceCapability.search))
-                      ? () {
-                          context.push(
-                            AppRoutePaths.search,
-                            extra: SearchRouteArgs(
-                              initialSourceId: entries[i].manifest.id,
-                            ),
-                          );
-                        }
-                      : null,
                 ),
-                const SizedBox(height: 12),
-              ],
-              InkWell(
-                onTap: () => _openDownloadScanner(context),
-                borderRadius: BorderRadius.circular(18),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 16,
-                  ),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerLowest,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: colors.cardBorder,
-                      width: 0.75,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.qr_code_scanner_rounded,
-                        size: 18,
-                        color: colors.subtleText,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '扫描下载目录添加更多解析源',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.subtleText,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
+            ],
+          ),
+
+          const SizedBox(height: 22),
+
+          // 高级扩展放置在最底部，克制低调
+          const _HubSectionHeader(title: '高级扩展'),
+          const SizedBox(height: 8),
+          _ProtocolGroupCard(
+            items: [
+              _ProtocolEntryItem(
+                icon: Icons.javascript_rounded,
+                title: 'JS 脚本',
+                subtitle: '本地自定义脚本解析扩展',
+                onTap: () => _openAdvancedExtensionSheet(
+                  context,
+                  ref,
+                  title: 'JS 脚本',
+                  subtitle: '通过本地标准 JS 脚本扩展媒体解析能力',
+                  icon: Icons.javascript_rounded,
+                  extensions: const ['js'],
+                ),
+              ),
+              _ProtocolEntryItem(
+                icon: Icons.data_object_rounded,
+                title: 'JSON 解析',
+                subtitle: '本地结构化媒体规则配置文件',
+                onTap: () => _openAdvancedExtensionSheet(
+                  context,
+                  ref,
+                  title: 'JSON 解析',
+                  subtitle: '通过标准 JSON 规则配置扩展媒体库',
+                  icon: Icons.data_object_rounded,
+                  extensions: const ['json'],
                 ),
               ),
             ],
-          );
-        },
+          ),
+        ],
       ),
     );
   }
 }
 
-class _SourceModuleCard extends StatelessWidget {
-  const _SourceModuleCard({
+class _HubSectionHeader extends StatelessWidget {
+  const _HubSectionHeader({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: colors.subtleText,
+        ),
+      ),
+    );
+  }
+}
+
+class _ProtocolEntryItem {
+  const _ProtocolEntryItem({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+}
+
+class _ProtocolGroupCard extends StatelessWidget {
+  const _ProtocolGroupCard({required this.items});
+
+  final List<_ProtocolEntryItem> items;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+
+    return Material(
+      color: theme.colorScheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colors.cardBorder, width: 0.75),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                indent: 62,
+                endIndent: 16,
+                color: colors.cardBorder,
+              ),
+            InkWell(
+              onTap: items[i].onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 13,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: colors.mutedSurface,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        items[i].icon,
+                        size: 19,
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            items[i].title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            items[i].subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.subtleText,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: colors.subtleText,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _InstalledSourceCard extends StatelessWidget {
+  const _InstalledSourceCard({
     required this.entry,
     required this.onTap,
     required this.onLongPress,
@@ -447,56 +598,50 @@ class _SourceModuleCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = context.appColors;
     final m = entry.manifest;
+    final (icon, tagLabel) = _resolveProtocolBadge(m);
 
-    return InkWell(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLowest,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: colors.cardBorder, width: 0.75),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                m.name.isNotEmpty ? m.name.substring(0, 1) : '源',
-                style: TextStyle(
-                  color: theme.colorScheme.onPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
+    return Material(
+      color: theme.colorScheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.cardBorder, width: 0.75),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: colors.mutedSurface,
+                  borderRadius: BorderRadius.circular(12),
                 ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 22, color: theme.colorScheme.onSurface),
               ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          m.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 15.5,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            m.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 15,
+                            ),
                           ),
                         ),
-                      ),
-                      if (entry.record.isHidden) ...[
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -504,56 +649,99 @@ class _SourceModuleCard extends StatelessWidget {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: colors.accentRed.withValues(alpha: 0.14),
+                            color: colors.mutedSurface,
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
-                            '隐藏',
+                            tagLabel,
                             style: TextStyle(
-                              color: colors.accentRed,
+                              color: colors.subtleText,
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                         ),
+                        if (entry.record.isHidden) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.accentRed.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '隐藏',
+                              style: TextStyle(
+                                color: colors.accentRed,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'v${m.version} · ${m.engineType.name.toUpperCase()}${m.description.trim().isNotEmpty ? " · ${m.description}" : ""}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.subtleText,
-                      fontSize: 12,
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 3),
+                    Text(
+                      m.description.trim().isNotEmpty
+                          ? m.description
+                          : '点击切换到首页浏览播放',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.subtleText,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            if (onSearchTap != null)
+              if (onSearchTap != null)
+                IconButton(
+                  tooltip: '搜索',
+                  onPressed: onSearchTap,
+                  icon: Icon(
+                    Icons.search_rounded,
+                    size: 20,
+                    color: colors.subtleText,
+                  ),
+                ),
               IconButton(
-                tooltip: '站内搜索',
-                onPressed: onSearchTap,
+                tooltip: '操作菜单',
+                onPressed: onMoreTap,
                 icon: Icon(
-                  Icons.search_rounded,
+                  Icons.more_horiz_rounded,
                   size: 20,
                   color: colors.subtleText,
                 ),
               ),
-            IconButton(
-              tooltip: '源操作菜单',
-              onPressed: onMoreTap,
-              icon: Icon(
-                Icons.more_horiz_rounded,
-                size: 20,
-                color: colors.subtleText,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  (IconData, String) _resolveProtocolBadge(SourceManifest m) {
+    final proto = m.config['protocol']?.toString().toLowerCase() ?? '';
+    return switch (proto) {
+      'webdav' => (Icons.cloud_queue_rounded, 'WebDAV'),
+      'smb' => (Icons.dns_outlined, 'SMB / NAS'),
+      'ftp' => (Icons.folder_shared_outlined, 'FTP'),
+      'emby' => (Icons.video_library_outlined, 'Emby'),
+      'jellyfin' => (Icons.live_tv_outlined, 'Jellyfin'),
+      'plex' => (Icons.movie_filter_outlined, 'Plex'),
+      'm3u' => (Icons.playlist_play_rounded, 'M3U'),
+      _ => switch (m.engineType) {
+        SourceEngineType.js || SourceEngineType.legacyJsV1 => (
+          Icons.javascript_rounded,
+          'JS 脚本',
+        ),
+        _ => (Icons.data_object_rounded, 'JSON 解析'),
+      },
+    };
   }
 }

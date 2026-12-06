@@ -262,14 +262,45 @@ class DeviceStorageService {
       await _scanNonAndroidVideoDirs(found, seenPaths);
     }
 
-    // 合并用户手动选取并保存的本地视频文件路径
+    // 合并用户手动选取并保存的本地视频文件路径，并补齐首帧缩略图与媒体元信息
     final manualPaths = await _readManualVideoPaths();
+    final pendingManual = <String>[];
     for (final path in manualPaths) {
       if (!seenPaths.add(path)) continue;
+      if (await File(path).exists()) {
+        pendingManual.add(path);
+      }
+    }
+
+    final manualMeta = <String, Map<String, dynamic>>{};
+    if (Platform.isAndroid && pendingManual.isNotEmpty) {
+      try {
+        final rawList = await _channel.invokeListMethod<dynamic>(
+          'extractVideoMeta',
+          {'paths': pendingManual},
+        );
+        if (rawList != null) {
+          for (final entry in rawList) {
+            if (entry is Map) {
+              final mPath = entry['path']?.toString() ?? '';
+              if (mPath.isNotEmpty) {
+                manualMeta[mPath] = Map<String, dynamic>.from(entry);
+              }
+            }
+          }
+        }
+      } on MissingPluginException {
+        // 测试环境下跳过原生元信息提取
+      } on PlatformException {
+        // 原生提取异常时保留文件列表显示
+      }
+    }
+
+    for (final path in pendingManual) {
       final file = File(path);
-      if (!await file.exists()) continue;
       try {
         final stat = await file.stat();
+        final meta = manualMeta[path];
         found.add(
           DeviceVideoItem(
             id: _pathHash(path),
@@ -277,9 +308,12 @@ class DeviceStorageService {
             title: p.basename(path),
             folderName: '手动添加',
             sizeBytes: stat.size,
-            durationMs: 0,
+            durationMs: (meta?['durationMs'] as num?)?.toInt() ?? 0,
+            width: (meta?['width'] as num?)?.toInt() ?? 0,
+            height: (meta?['height'] as num?)?.toInt() ?? 0,
             modifiedMs: stat.modified.millisecondsSinceEpoch,
             isUserAdded: true,
+            thumbnailPath: meta?['thumbnailPath']?.toString(),
           ),
         );
       } catch (_) {}

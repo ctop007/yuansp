@@ -51,7 +51,7 @@ class LibraryPage extends ConsumerWidget {
             return AppEmptyView(
               icon: Icons.history_toggle_off_rounded,
               title: '暂无观看历史',
-              subtitle: '播放任意本地或解析源视频后，这里会自动保存播放进度，方便下次无缝续播。',
+              subtitle: '播放任意本地或网络视频后，这里会自动保存播放进度，方便下次无缝续播。',
               actionLabel: '返回首页',
               onAction: () => context.go(AppRoutePaths.home),
             );
@@ -237,7 +237,7 @@ class LibraryPage extends ConsumerWidget {
     if (sourceEntry == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('所属解析源「${record.sourceId}」尚未安装，请先导入后播放'),
+          content: Text('所属视频源「${record.sourceId}」尚未添加，请先在「视频源」中配置后播放'),
         ),
       );
       return;

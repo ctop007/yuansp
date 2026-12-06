@@ -172,7 +172,7 @@ class _SourceImportPreviewPageState
       ref.read(activeSourceIdProvider.notifier).select(_currentManifest.id);
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已导入解析源：${_currentManifest.name}')),
+      SnackBar(content: Text('已添加视频源：${_currentManifest.name}')),
     );
     context.pop(true);
   }
@@ -185,7 +185,7 @@ class _SourceImportPreviewPageState
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.args.isExistingSource ? '编辑解析源' : '导入预览'),
+        title: Text(widget.args.isExistingSource ? '编辑视频源' : '配置预览'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 14),
@@ -201,7 +201,7 @@ class _SourceImportPreviewPageState
               child: Text(
                 _saving
                     ? '保存中…'
-                    : (widget.args.isExistingSource ? '保存修改' : '确认导入'),
+                    : (widget.args.isExistingSource ? '保存修改' : '确认添加'),
               ),
             ),
           ),
@@ -431,12 +431,12 @@ class _SourceImportPreviewPageState
                   const Icon(Icons.code_rounded, size: 20),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      _showCodeEditor ? '收起本地源码内容' : '查看 / 微调源文件代码',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                      child: Text(
+                        _showCodeEditor ? '收起配置源码' : '查看 / 编辑配置源码',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
                   ),
                   if (_showCodeEditor)
                     IconButton(
@@ -445,9 +445,9 @@ class _SourceImportPreviewPageState
                         Clipboard.setData(
                           ClipboardData(text: _codeController.text),
                         );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('已复制源配置代码')),
-                        );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('已复制配置代码')),
+                          );
                       },
                       icon: const Icon(Icons.copy_rounded, size: 18),
                     ),

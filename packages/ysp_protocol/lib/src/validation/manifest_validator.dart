@@ -54,6 +54,27 @@ abstract final class ManifestValidator {
 
     switch (manifest.engineType) {
       case SourceEngineType.catalog:
+        final protocol =
+            manifest.config['protocol']?.toString().trim().toLowerCase() ?? '';
+        const networkProtocols = {
+          'webdav',
+          'smb',
+          'ftp',
+          'emby',
+          'jellyfin',
+          'plex',
+          'm3u',
+        };
+        final hasNetworkEndpoint =
+            networkProtocols.contains(protocol) &&
+            ((manifest.config['serverUrl']?.toString().trim().isNotEmpty ??
+                    false) ||
+                (manifest.config['host']?.toString().trim().isNotEmpty ??
+                    false) ||
+                (manifest.config['m3uUrl']?.toString().trim().isNotEmpty ??
+                    false) ||
+                (manifest.config['m3uContent']?.toString().trim().isNotEmpty ??
+                    false));
         final hasInlineCatalog =
             manifest.config['tabs'] is List ||
             manifest.config['items'] is List ||
@@ -61,9 +82,14 @@ abstract final class ManifestValidator {
         final hasRemoteCatalog =
             (manifest.config['catalogUrl']?.toString().trim().isNotEmpty ??
                 false) ||
-            (manifest.config['m3uUrl']?.toString().trim().isNotEmpty ?? false);
-        if (!hasInlineCatalog && !hasRemoteCatalog) {
-          errors.add('catalog 引擎必须在 config 中提供 tabs/sections/items 或 catalogUrl/m3uUrl');
+            (manifest.config['m3uUrl']?.toString().trim().isNotEmpty ??
+                false) ||
+            (manifest.config['m3uContent']?.toString().trim().isNotEmpty ??
+                false);
+        if (!hasInlineCatalog && !hasRemoteCatalog && !hasNetworkEndpoint) {
+          errors.add(
+            'catalog 引擎必须在 config 中提供网络媒体服务地址、片单配置或 M3U 内容',
+          );
         }
       case SourceEngineType.cms:
         final apiBase = manifest.config['apiBase']?.toString().trim() ?? '';

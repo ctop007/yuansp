@@ -60,7 +60,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('YuanspApp v3.0 无底部导航极简架构与封面解密测试', () {
+  group('YuanspApp v3.0 极简无底栏与正规视频源中心测试', () {
     Widget buildTestHost({
       required AppDatabase db,
       required Size viewportSize,
@@ -102,7 +102,7 @@ void main() {
       });
     }
 
-    testWidgets('首页无底部与侧边导航栏，支持顶部来源切换条与右上角菜单进入二级设置页', (
+    testWidgets('首页菜单合并为视频源，支持正规协议列表、设置精简排版与运行日志高对比度显示', (
       tester,
     ) async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -124,40 +124,80 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 验证彻底移除了底部导航栏与侧边导航栏
+      // 验证无底部与侧边导航栏
       expect(find.byType(NavigationBar), findsNothing);
       expect(find.byType(NavigationRail), findsNothing);
 
-      // 验证顶部标题、来源切换胶囊与本地视频列表
+      // 验证顶部标题、来源切换胶囊（含「添加」）与本地视频
       expect(find.text('猿视频'), findsOneWidget);
       expect(find.text('本地'), findsOneWidget);
-      expect(find.text('导入'), findsOneWidget);
+      expect(find.text('添加'), findsOneWidget);
+      expect(find.text('导入'), findsNothing);
       expect(find.text('sample_clip'), findsOneWidget);
 
-      // 打开右上角「⋯」更多菜单，进入二级「设置」页
+      // 1. 点击右上角「更多菜单」，确认已合并为「视频源」，无直白导入词
       await tester.tap(find.byTooltip('更多菜单'));
       await tester.pumpAndSettle();
-      expect(find.text('扫描下载目录导入源'), findsOneWidget);
-      expect(find.text('管理解析源'), findsOneWidget);
+      expect(find.text('视频源'), findsOneWidget);
+      expect(find.text('扫描下载目录导入源'), findsNothing);
+      expect(find.text('从本地文件选择导入源'), findsNothing);
+      expect(find.text('管理解析源'), findsNothing);
       expect(find.text('下载管理'), findsOneWidget);
       expect(find.text('观看历史'), findsOneWidget);
       expect(find.text('设置'), findsOneWidget);
 
+      // 2. 进入「设置」页验证新精简文案、切换深色主题及进入「运行日志」
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
+      expect(find.text('默认铺满画面'), findsOneWidget);
+      expect(find.text('自动连播下一集'), findsOneWidget);
+      expect(find.text('长按快进倍速'), findsOneWidget);
+      expect(find.text('运行日志'), findsOneWidget);
+      expect(find.text('源运行调试日志'), findsNothing);
 
-      // 验证二级设置页无收藏卡片且可切换深色主题
-      expect(find.text('我的收藏'), findsNothing);
-      expect(find.text('外观主题'), findsOneWidget);
+      await tester.tap(find.text('运行日志'));
+      await tester.pumpAndSettle();
+      expect(find.text('运行日志'), findsOneWidget);
+      expect(find.text('全部来源'), findsOneWidget);
+      expect(find.text('全部 (0)'), findsOneWidget);
+      expect(find.text('源调试日志台'), findsNothing);
+      expect(find.text('全部源'), findsNothing);
+
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
       await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
       final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
       expect(materialApp.themeMode, equals(ThemeMode.dark));
 
-      // 验证二级设置页可通过返回按钮回到首页
+      // 返回首页后点击顶部「添加」进入正规多协议「视频源」中心
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
-      expect(find.text('猿视频'), findsOneWidget);
+      await tester.tap(find.text('添加'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('视频源'), findsOneWidget);
+      expect(find.text('WebDAV'), findsOneWidget);
+      expect(find.text('SMB / NAS'), findsOneWidget);
+      expect(find.text('FTP / FTPS'), findsOneWidget);
+      expect(find.text('Emby'), findsOneWidget);
+      expect(find.text('Jellyfin'), findsOneWidget);
+      expect(find.text('Plex'), findsOneWidget);
+      expect(find.text('M3U 播放列表'), findsOneWidget);
+
+      await tester.drag(find.byType(ListView), const Offset(0, -400));
+      await tester.pumpAndSettle();
+      expect(find.text('JS 脚本'), findsOneWidget);
+      expect(find.text('JSON 解析'), findsOneWidget);
+
+      // 点开「JSON 解析」调起扫描面板，核验无直白路径和 YSP 块
+      await tester.tap(find.text('JSON 解析'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('扫描视频源'));
+      await tester.pumpAndSettle();
+      expect(find.text('扫描视频源'), findsOneWidget);
+      expect(find.textContaining('/storage/emulated'), findsNothing);
 
       await cleanupTreeAndDb(tester, db, tempRoot);
     });
@@ -191,7 +231,6 @@ void main() {
     });
 
     test('MediaCoverImage.encodeResource 与 decodeFlexible 支持普通地址及加密配置双向编解码', () {
-      // 1. 纯 URL 编解码
       const plainUrl = 'https://cdn.example.com/poster.jpg';
       final encodedPlain = MediaCoverImage.encodeResource(
         const MediaResource(url: plainUrl),
@@ -199,14 +238,12 @@ void main() {
       expect(encodedPlain, equals(plainUrl));
       expect(MediaCoverImage.decodeFlexible(encodedPlain)?.url, equals(plainUrl));
 
-      // 2. 本地路径编解码
       const localPath = '/storage/emulated/0/Movies/cover.jpg';
       expect(
         MediaCoverImage.decodeFlexible(localPath)?.url,
         equals(localPath),
       );
 
-      // 3. 携带请求头与 AES-CBC 解密配置的资源双向序列化
       const encryptedCover = MediaResource(
         url: 'https://cdn.example.com/secret.img',
         headers: {'Referer': 'https://origin.example/'},

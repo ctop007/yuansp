@@ -13,9 +13,7 @@ import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/storage/device_storage_service.dart';
 
-/// 扫描设备“下载（Download）”目录导入解析源的专用极简底部面板。
-///
-/// 严格遵循本地导入约定：不请求任何线上地址，仅检索下载目录中的 .ysp.json / .json / .js 源配置文件。
+/// 扫描设备本地目录读取合规视频源配置文件的极简底部面板（无直白路径指引与 YSP 标识）。
 class DownloadSourceScannerSheet extends ConsumerStatefulWidget {
   const DownloadSourceScannerSheet({super.key});
 
@@ -47,7 +45,7 @@ class _DownloadSourceScannerSheetState
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 用户从系统“所有文件访问权限”设置页返回后自动重新扫描下载目录
+    // 从系统文件访问权限设置页返回后自动重新扫描
     if (state == AppLifecycleState.resumed) {
       _runScan();
     }
@@ -61,11 +59,12 @@ class _DownloadSourceScannerSheetState
     final res = await storage.scanDownloadDirectorySources();
     if (!mounted) return;
 
-    final installedIds = (ref.read(allInstalledSourcesProvider).value ?? const [])
-        .map((e) => e.manifest.id)
-        .toSet();
+    final installedIds =
+        (ref.read(allInstalledSourcesProvider).value ?? const [])
+            .map((e) => e.manifest.id)
+            .toSet();
 
-    // 默认自动勾选识别为 YSP 源且尚未安装的文件，方便一键导入
+    // 默认自动勾选识别为可用配置且尚未添加的条目
     final autoSelected = <String>{};
     for (final f in res.files) {
       if (f.isLikelyYspSource &&
@@ -101,7 +100,7 @@ class _DownloadSourceScannerSheetState
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('解析源文件失败：$e')),
+        SnackBar(content: Text('读取配置失败：$e')),
       );
     }
   }
@@ -117,7 +116,7 @@ class _DownloadSourceScannerSheetState
     final storage = ref.read(deviceStorageServiceProvider);
     final db = ref.read(appDatabaseProvider);
     var successCount = 0;
-    String? lastImportedSourceId;
+    String? lastAddedSourceId;
     String? firstError;
 
     for (final file in files) {
@@ -144,7 +143,7 @@ class _DownloadSourceScannerSheetState
             updatedAt: drift.Value(now),
           ),
         );
-        lastImportedSourceId = parsed.manifest.id;
+        lastAddedSourceId = parsed.manifest.id;
         successCount++;
       } catch (e) {
         firstError ??= e.toString();
@@ -153,16 +152,16 @@ class _DownloadSourceScannerSheetState
 
     if (!mounted) return;
     setState(() => _importing = false);
-    if (lastImportedSourceId != null) {
-      ref.read(activeSourceIdProvider.notifier).select(lastImportedSourceId);
+    if (lastAddedSourceId != null) {
+      ref.read(activeSourceIdProvider.notifier).select(lastAddedSourceId);
     }
-    Navigator.of(context).pop(lastImportedSourceId);
+    Navigator.of(context).pop(lastAddedSourceId);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           successCount > 0
-              ? '已成功导入 $successCount 个解析源'
-              : '导入未成功：${firstError ?? "请检查源格式"}',
+              ? '已添加 $successCount 个视频源'
+              : '添加未成功：${firstError ?? "请检查配置格式"}',
         ),
       ),
     );
@@ -171,7 +170,7 @@ class _DownloadSourceScannerSheetState
   Future<void> _pickManualSourceFile() async {
     try {
       final files = await FilePicker.pickFiles(
-        dialogTitle: '选择本地源文件（.ysp.json / .json / .js）',
+        dialogTitle: '选择本地视频源配置文件',
         type: FileType.custom,
         allowedExtensions: const ['json', 'js'],
       );
@@ -194,7 +193,7 @@ class _DownloadSourceScannerSheetState
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('读取文件失败：$e')),
+        SnackBar(content: Text('读取配置失败：$e')),
       );
     }
   }
@@ -203,14 +202,15 @@ class _DownloadSourceScannerSheetState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = context.appColors;
-    final installedIds = (ref.watch(allInstalledSourcesProvider).value ?? const [])
-        .map((e) => e.manifest.id)
-        .toSet();
+    final installedIds =
+        (ref.watch(allInstalledSourcesProvider).value ?? const [])
+            .map((e) => e.manifest.id)
+            .toSet();
     final res = _scanResult;
 
     return Container(
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+        maxHeight: MediaQuery.sizeOf(context).height * 0.80,
       ),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerLowest,
@@ -230,48 +230,31 @@ class _DownloadSourceScannerSheetState
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
-            // 顶部标题与扫描按钮
+            // 顶部简洁标题与刷新按钮（不暴露路径指引）
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 16, 10),
+              padding: const EdgeInsets.fromLTRB(20, 12, 14, 10),
               child: Row(
                 children: [
                   Container(
-                    width: 40,
-                    height: 40,
+                    width: 38,
+                    height: 38,
                     decoration: BoxDecoration(
                       color: colors.mutedSurface,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(11),
                     ),
                     child: Icon(
                       Icons.qr_code_scanner_rounded,
-                      size: 20,
+                      size: 19,
                       color: theme.colorScheme.onSurface,
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '扫描下载目录导入源',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          res?.directoryPath.isNotEmpty == true
-                              ? '仅扫描目录：${res!.directoryPath}'
-                              : '仅检索系统 Download 目录下的源配置文件',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.subtleText,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      '扫描视频源',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                   IconButton(
@@ -283,7 +266,7 @@ class _DownloadSourceScannerSheetState
               ),
             ),
 
-            // Android 11+ 若无所有文件访问权限时的极简引导条
+            // Android 11+ 若无所有文件访问权限时的简洁引导条
             if (!Platform.isIOS &&
                 res != null &&
                 !res.hasAllFilesAccess &&
@@ -310,7 +293,7 @@ class _DownloadSourceScannerSheetState
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'Android 11+ 读取浏览器下载到 Download 的第三方文件需开启文件访问权限',
+                          '需要文件访问权限以扫描本机配置',
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 12,
                             color: colors.subtleText,
@@ -343,7 +326,7 @@ class _DownloadSourceScannerSheetState
                         children: [
                           CircularProgressIndicator(strokeWidth: 2.2),
                           SizedBox(height: 14),
-                          Text('正在扫描下载目录中的源配置文件…'),
+                          Text('正在扫描本地配置…'),
                         ],
                       ),
                     )
@@ -360,14 +343,14 @@ class _DownloadSourceScannerSheetState
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            '下载目录中暂未发现相关源文件',
+                            '未发现可用配置文件',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '请先将 .ysp.json 或 .js 解析源保存到手机 Download 文件夹后点击重试，或点击左下角手动选取文件。',
+                            '请确认本机已存有合法配置文件，或点击左下角手动选择',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colors.subtleText,
@@ -387,17 +370,12 @@ class _DownloadSourceScannerSheetState
                         final selected = _selectedPaths.contains(file.path);
                         final isInstalled = file.detectedSourceId != null &&
                             installedIds.contains(file.detectedSourceId);
-                        final badgeText = switch (file.kind) {
-                          'ysp_json' => 'YSP',
-                          'js' => 'JS',
-                          _ => 'JSON',
-                        };
 
                         return InkWell(
                           onTap: () => _openPreview(file),
                           borderRadius: BorderRadius.circular(16),
                           child: Container(
-                            padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                            padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
                             decoration: BoxDecoration(
                               color: selected
                                   ? theme.colorScheme.primary
@@ -424,8 +402,8 @@ class _DownloadSourceScannerSheetState
                                     });
                                   },
                                   child: Container(
-                                    width: 24,
-                                    height: 24,
+                                    width: 22,
+                                    height: 22,
                                     decoration: BoxDecoration(
                                       color: selected
                                           ? theme.colorScheme.primary
@@ -441,28 +419,10 @@ class _DownloadSourceScannerSheetState
                                     child: selected
                                         ? Icon(
                                             Icons.check_rounded,
-                                            size: 16,
+                                            size: 15,
                                             color: theme.colorScheme.onPrimary,
                                           )
                                         : null,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: colors.mutedSurface,
-                                    borderRadius: BorderRadius.circular(11),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    badgeText,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: theme.colorScheme.onSurface,
-                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -499,7 +459,7 @@ class _DownloadSourceScannerSheetState
                                                     BorderRadius.circular(6),
                                               ),
                                               child: Text(
-                                                '已安装',
+                                                '已添加',
                                                 style: TextStyle(
                                                   color: colors.success,
                                                   fontSize: 10,
@@ -525,7 +485,7 @@ class _DownloadSourceScannerSheetState
                                   ),
                                 ),
                                 Tooltip(
-                                  message: '查看代码并预览导入',
+                                  message: '查看与预览配置',
                                   child: Icon(
                                     Icons.chevron_right_rounded,
                                     color: colors.subtleText,
@@ -548,7 +508,7 @@ class _DownloadSourceScannerSheetState
                   OutlinedButton.icon(
                     onPressed: _importing ? null : _pickManualSourceFile,
                     icon: const Icon(Icons.folder_open_rounded, size: 17),
-                    label: const Text('其他目录'),
+                    label: const Text('选择文件'),
                   ),
                   const Spacer(),
                   FilledButton(
@@ -566,8 +526,8 @@ class _DownloadSourceScannerSheetState
                           )
                         : Text(
                             _selectedPaths.isEmpty
-                                ? '请选择源文件'
-                                : '确认导入 (${_selectedPaths.length})',
+                                ? '请选择配置'
+                                : '确认添加 (${_selectedPaths.length})',
                           ),
                   ),
                 ],

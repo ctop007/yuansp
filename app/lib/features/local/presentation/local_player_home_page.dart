@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as p;
+import 'package:ysp_engine/ysp_engine.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../../app/theme/app_theme.dart';
@@ -13,8 +14,28 @@ import '../../../core/database/app_database.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/storage/device_storage_service.dart';
+import '../../../shared/widgets/media_cover_image.dart';
+import '../../../shared/widgets/state_views.dart';
+import '../../sources/widgets/download_source_scanner_sheet.dart';
 
-/// 本地视频主屏：极简设计，以设备本地视频与短视频上下滑沉浸播放为核心入口。
+/// 单个远程解析源在首页中的缓存状态（切换标签或切回本地时不丢失数据）。
+class _RemoteSourceFeedState {
+  _RemoteSourceFeedState();
+
+  bool loadingTabs = false;
+  bool loadingPage = false;
+  bool loadingMore = false;
+  bool hasMore = false;
+  int nextPage = 2;
+  List<CategoryTab> tabs = const [];
+  int selectedTabIndex = 0;
+  List<MediaItem> items = const [];
+  YspException? error;
+  bool initialized = false;
+}
+
+/// 统一极简主屏：无底部导航栏，顶部支持「本地」与各已导入解析源一键切换，
+/// 下载与设置等次级入口统一收纳在右上角菜单与二级页面中。
 class LocalPlayerHomePage extends ConsumerStatefulWidget {
   const LocalPlayerHomePage({super.key});
 
@@ -25,21 +46,30 @@ class LocalPlayerHomePage extends ConsumerStatefulWidget {
 
 class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
     with WidgetsBindingObserver {
-  bool _loading = true;
+  final ScrollController _scrollController = ScrollController();
+
+  // 本地视频扫描与筛选状态
+  bool _loadingLocal = true;
   bool _permissionDenied = false;
   bool _isGridMode = true;
   String _selectedFolder = '全部';
   List<DeviceVideoItem> _videos = const [];
 
+  // 各远程解析源内容缓存（按 sourceId 隔离）
+  final Map<String, _RemoteSourceFeedState> _sourceFeeds = {};
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_onScroll);
     _scanLocalVideos();
   }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -52,15 +82,42 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
     }
   }
 
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final activeId = ref.read(activeSourceIdProvider);
+    if (activeId == null) return;
+
+    final visibleSources =
+        ref.read(installedSourcesProvider).value ?? const [];
+    InstalledSourceEntry? activeEntry;
+    for (final entry in visibleSources) {
+      if (entry.manifest.id == activeId) {
+        activeEntry = entry;
+        break;
+      }
+    }
+    if (activeEntry == null) return;
+
+    final feedState = _sourceFeeds[activeId];
+    if (feedState == null || feedState.loadingMore || !feedState.hasMore) {
+      return;
+    }
+
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 360) {
+      _loadMoreSourcePage(activeEntry.manifest);
+    }
+  }
+
   Future<void> _scanLocalVideos() async {
     if (mounted) {
-      setState(() => _loading = true);
+      setState(() => _loadingLocal = true);
     }
     final storage = ref.read(deviceStorageServiceProvider);
     final res = await storage.scanDeviceVideos();
     if (!mounted) return;
     setState(() {
-      _loading = false;
+      _loadingLocal = false;
       _permissionDenied = res.permissionDenied;
       _videos = res.items;
     });
@@ -112,6 +169,200 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
     }
   }
 
+  Future<void> _openDownloadScanner() async {
+    final importedId = await showModalBottomSheet<String?>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const DownloadSourceScannerSheet(),
+    );
+    if (!mounted) return;
+    if (importedId != null && importedId.isNotEmpty) {
+      _selectSourceTab(importedId);
+    }
+  }
+
+  Future<void> _pickLocalSourceFile() async {
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: '选择本地解析源（.ysp.json / .json / .js）',
+        type: FileType.custom,
+        allowedExtensions: const ['json', 'js'],
+      );
+      if (files.isEmpty) return;
+      final path = files.first.path;
+      if (path == null || path.isEmpty) return;
+
+      final parsed = await ref
+          .read(deviceStorageServiceProvider)
+          .parseLocalSourceFile(path);
+      if (!mounted) return;
+      await context.push<bool>(
+        AppRoutePaths.sourcePreview,
+        extra: SourceImportPreviewArgs(
+          manifest: parsed.manifest,
+          rawContent: parsed.rawContent,
+          filePath: path,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('解析源文件失败：$e')),
+      );
+    }
+  }
+
+  void _selectSourceTab(
+    String? sourceId, {
+    SourceManifest? manifest,
+  }) {
+    ref.read(activeSourceIdProvider.notifier).select(sourceId);
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
+    if (sourceId != null && manifest != null) {
+      _ensureSourceLoaded(manifest);
+    }
+  }
+
+  Future<void> _ensureSourceLoaded(
+    SourceManifest source, {
+    bool forceRefresh = false,
+  }) async {
+    final feed = _sourceFeeds.putIfAbsent(
+      source.id,
+      () => _RemoteSourceFeedState(),
+    );
+    if (feed.initialized && !forceRefresh) return;
+    if (feed.loadingTabs) return;
+
+    feed.initialized = true;
+    feed.loadingTabs = true;
+    feed.error = null;
+    if (mounted) setState(() {});
+
+    final exec = ref.read(sourceExecutionServiceProvider);
+    try {
+      final tabs = await exec.loadHomeTabs(source);
+      if (!mounted) return;
+      final effectiveTabs = tabs.isNotEmpty
+          ? tabs
+          : const [
+              CategoryTab(
+                id: 'home',
+                title: '推荐',
+                target: PageTarget(type: 'home', id: ''),
+              ),
+            ];
+      feed.tabs = effectiveTabs;
+      feed.selectedTabIndex =
+          feed.selectedTabIndex.clamp(0, effectiveTabs.length - 1);
+      feed.loadingTabs = false;
+      setState(() {});
+      await _loadSourceTabContent(source, feed.selectedTabIndex);
+    } on YspException catch (e) {
+      if (!mounted) return;
+      feed.loadingTabs = false;
+      feed.error = e;
+      setState(() {});
+    } catch (e) {
+      if (!mounted) return;
+      feed.loadingTabs = false;
+      feed.error = YspException(
+        YspErrorCode.parseError,
+        '加载分类失败：$e',
+        sourceId: source.id,
+        cause: e,
+      );
+      setState(() {});
+    }
+  }
+
+  Future<void> _loadSourceTabContent(
+    SourceManifest source,
+    int tabIndex,
+  ) async {
+    final feed = _sourceFeeds.putIfAbsent(
+      source.id,
+      () => _RemoteSourceFeedState(),
+    );
+    if (feed.tabs.isEmpty) return;
+    final clampedIndex = tabIndex.clamp(0, feed.tabs.length - 1);
+    final tab = feed.tabs[clampedIndex];
+
+    feed.selectedTabIndex = clampedIndex;
+    feed.loadingPage = true;
+    feed.error = null;
+    if (mounted) setState(() {});
+
+    final exec = ref.read(sourceExecutionServiceProvider);
+    try {
+      final page = await exec.loadSectionPage(
+        source,
+        tab.target,
+        page: 1,
+      );
+      if (!mounted || feed.selectedTabIndex != clampedIndex) return;
+      feed.loadingPage = false;
+      feed.items = page.allItems;
+      feed.hasMore = page.hasMore;
+      feed.nextPage = page.nextPage ?? 2;
+      setState(() {});
+    } on YspException catch (e) {
+      if (!mounted) return;
+      feed.loadingPage = false;
+      feed.error = e;
+      setState(() {});
+    } catch (e) {
+      if (!mounted) return;
+      feed.loadingPage = false;
+      feed.error = YspException(
+        YspErrorCode.parseError,
+        '加载内容失败：$e',
+        sourceId: source.id,
+        cause: e,
+      );
+      setState(() {});
+    }
+  }
+
+  Future<void> _loadMoreSourcePage(SourceManifest source) async {
+    final feed = _sourceFeeds[source.id];
+    if (feed == null ||
+        feed.tabs.isEmpty ||
+        feed.loadingMore ||
+        !feed.hasMore) {
+      return;
+    }
+    final tab = feed.tabs[feed.selectedTabIndex.clamp(0, feed.tabs.length - 1)];
+    feed.loadingMore = true;
+    if (mounted) setState(() {});
+
+    final exec = ref.read(sourceExecutionServiceProvider);
+    try {
+      final page = await exec.loadSectionPage(
+        source,
+        tab.target,
+        page: feed.nextPage,
+      );
+      if (!mounted) return;
+      final seen = feed.items.map((e) => e.id).toSet();
+      final incoming =
+          page.allItems.where((e) => !seen.contains(e.id)).toList();
+      feed.items = [...feed.items, ...incoming];
+      feed.hasMore = page.hasMore && incoming.isNotEmpty;
+      feed.nextPage = page.nextPage ?? (feed.nextPage + 1);
+      feed.loadingMore = false;
+      setState(() {});
+    } catch (_) {
+      if (mounted) {
+        feed.loadingMore = false;
+        setState(() {});
+      }
+    }
+  }
+
   List<String> get _folderOptions {
     final set = <String>{};
     for (final v in _videos) {
@@ -140,6 +391,27 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
     );
   }
 
+  void _openRemoteShortFeed(
+    SourceManifest source,
+    _RemoteSourceFeedState feed,
+    int index,
+  ) {
+    if (feed.items.isEmpty) return;
+    final activeTab = feed.tabs.isNotEmpty
+        ? feed.tabs[feed.selectedTabIndex.clamp(0, feed.tabs.length - 1)]
+        : null;
+    context.push(
+      AppRoutePaths.shortFeed,
+      extra: ShortFeedRouteArgs(
+        source: source,
+        items: feed.items,
+        initialIndex: index.clamp(0, feed.items.length - 1),
+        moreTarget: activeTab?.target,
+        isLocalFeed: false,
+      ),
+    );
+  }
+
   void _resumeLastLocalHistory(WatchHistory latest) {
     final idx = _videos.indexWhere(
       (v) => v.path == latest.videoId || v.id == latest.videoId,
@@ -153,9 +425,8 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
       return;
     }
     // 若列表尚未扫描到该文件，尝试直接以单条记录唤醒播放
-    final directPath = latest.episodeId.isNotEmpty
-        ? latest.episodeId
-        : latest.videoId;
+    final directPath =
+        latest.episodeId.isNotEmpty ? latest.episodeId : latest.videoId;
     if (!kIsWeb && File(directPath).existsSync()) {
       context.push(
         AppRoutePaths.shortFeed,
@@ -165,7 +436,8 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
               id: latest.videoId,
               sourceId: 'local.device',
               title: latest.title,
-              cover: MediaResource(url: directPath),
+              cover: MediaCoverImage.decodeFlexible(latest.coverUrl) ??
+                  MediaResource(url: directPath),
               playStream: PlayableStream(url: directPath),
               isShortVideo: true,
             ),
@@ -202,8 +474,42 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
       ),
     );
     if (ok == true) {
-      await ref.read(deviceStorageServiceProvider).removeManualVideoFile(item.path);
+      await ref
+          .read(deviceStorageServiceProvider)
+          .removeManualVideoFile(item.path);
       await _scanLocalVideos();
+    }
+  }
+
+  void _handleMenuAction(String action) {
+    switch (action) {
+      case 'scan_sources':
+        _openDownloadScanner();
+        break;
+      case 'pick_source':
+        _pickLocalSourceFile();
+        break;
+      case 'manage_sources':
+        context.push(AppRoutePaths.sources);
+        break;
+      case 'add_local_videos':
+        _pickManualVideos();
+        break;
+      case 'toggle_view':
+        setState(() => _isGridMode = !_isGridMode);
+        break;
+      case 'rescan_local':
+        _scanLocalVideos();
+        break;
+      case 'downloads':
+        context.push(AppRoutePaths.downloads);
+        break;
+      case 'history':
+        context.push(AppRoutePaths.library);
+        break;
+      case 'settings':
+        context.push(AppRoutePaths.settings);
+        break;
     }
   }
 
@@ -211,6 +517,40 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = context.appColors;
+    final showHidden =
+        ref.watch(appSettingsProvider).value?.showHiddenSources ?? false;
+    final visibleSources =
+        ref.watch(installedSourcesProvider).value ?? const [];
+    final selectedSourceId = ref.watch(activeSourceIdProvider);
+
+    InstalledSourceEntry? activeEntry;
+    if (selectedSourceId != null) {
+      for (final entry in visibleSources) {
+        if (entry.manifest.id == selectedSourceId) {
+          activeEntry = entry;
+          break;
+        }
+      }
+    }
+
+    // 选中远程源且尚未初始化加载时，在帧后拉取该源首页数据
+    if (activeEntry != null) {
+      final feed = _sourceFeeds[activeEntry.manifest.id];
+      if (feed == null || (!feed.initialized && !feed.loadingTabs)) {
+        final targetManifest = activeEntry.manifest;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _ensureSourceLoaded(targetManifest);
+        });
+      }
+    }
+
+    final isLocalMode = activeEntry == null;
+    final supportsSearch = activeEntry != null &&
+        (activeEntry.manifest.capabilities.isEmpty ||
+            activeEntry.manifest.capabilities
+                .contains(SourceCapability.search));
+
+    final downloadService = ref.watch(downloadServiceProvider);
     final histories = ref.watch(watchHistoriesProvider).value ?? const [];
     WatchHistory? latestLocal;
     for (final h in histories) {
@@ -221,212 +561,503 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
     }
 
     final folders = _folderOptions;
-    final activeFolder = folders.contains(_selectedFolder)
-        ? _selectedFolder
-        : '全部';
-    final displayed = activeFolder == '全部'
+    final activeFolder =
+        folders.contains(_selectedFolder) ? _selectedFolder : '全部';
+    final displayedVideos = activeFolder == '全部'
         ? _videos
         : _videos.where((v) => v.folderName == activeFolder).toList();
+
+    final remoteFeed =
+        activeEntry != null ? _sourceFeeds[activeEntry.manifest.id] : null;
 
     return Scaffold(
       body: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          onRefresh: _scanLocalVideos,
+          onRefresh: () async {
+            if (activeEntry == null) {
+              await _scanLocalVideos();
+            } else {
+              await _ensureSourceLoaded(activeEntry.manifest, forceRefresh: true);
+            }
+          },
           child: CustomScrollView(
+            controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
-              // 顶部极简标题栏
+              // 顶部 1 行极简标题与动作图标
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 8),
+                  padding: const EdgeInsets.fromLTRB(20, 12, 14, 8),
                   child: Row(
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      GestureDetector(
+                        onLongPress: () {
+                          ref
+                              .read(appSettingsProvider.notifier)
+                              .toggleHiddenSourcesVisible();
+                          final next = !(ref
+                                  .read(appSettingsProvider)
+                                  .value
+                                  ?.showHiddenSources ??
+                              false);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                next ? '已显示已隐藏的解析源' : '已隐藏私密解析源',
+                              ),
+                            ),
+                          );
+                        },
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '本地视频',
+                              '猿视频',
                               style: theme.textTheme.headlineSmall?.copyWith(
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: -0.6,
                               ),
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _videos.isEmpty
-                                  ? '纯本地极简短视频播放器'
-                                  : '共 ${_videos.length} 个本地视频 · 点击沉浸连刷',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colors.subtleText,
+                            if (showHidden) ...[
+                              const SizedBox(width: 7),
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color: colors.accentRed,
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
+                            ],
                           ],
                         ),
                       ),
-                      if (_videos.isNotEmpty)
+                      const Spacer(),
+                      if (supportsSearch) ...[
                         _HeaderIconButton(
-                          tooltip: _isGridMode ? '切换列表视图' : '切换网格视图',
-                          icon: _isGridMode
-                              ? Icons.view_agenda_outlined
-                              : Icons.grid_view_rounded,
-                          onTap: () =>
-                              setState(() => _isGridMode = !_isGridMode),
+                          tooltip: '搜索片源',
+                          icon: Icons.search_rounded,
+                          onTap: () {
+                            context.push(
+                              AppRoutePaths.search,
+                              extra: SearchRouteArgs(
+                                initialSourceId: activeEntry!.manifest.id,
+                              ),
+                            );
+                          },
                         ),
-                      const SizedBox(width: 8),
-                      _HeaderIconButton(
-                        tooltip: '挑选本地视频文件',
-                        icon: Icons.add_rounded,
-                        onTap: _pickManualVideos,
+                        const SizedBox(width: 8),
+                      ],
+                      // 下载管理直达入口（带活跃任务角标）
+                      StreamBuilder<List<DownloadTaskRecord>>(
+                        stream: downloadService.tasksStream,
+                        initialData: downloadService.currentTasks,
+                        builder: (context, snapshot) {
+                          final tasks =
+                              snapshot.data ?? const <DownloadTaskRecord>[];
+                          final activeCount = tasks
+                              .where(
+                                (t) =>
+                                    t.status == DownloadStatus.downloading ||
+                                    t.status == DownloadStatus.queued,
+                              )
+                              .length;
+                          return _HeaderIconButton(
+                            tooltip: '下载管理',
+                            icon: Icons.download_rounded,
+                            badgeCount: activeCount,
+                            onTap: () => context.push(AppRoutePaths.downloads),
+                          );
+                        },
                       ),
                       const SizedBox(width: 8),
-                      _HeaderIconButton(
-                        tooltip: '重新扫描设备视频',
-                        icon: Icons.refresh_rounded,
-                        onTap: _scanLocalVideos,
+                      // 右上角收纳菜单（替代底部 Nav）
+                      PopupMenuButton<String>(
+                        tooltip: '更多菜单',
+                        onSelected: _handleMenuAction,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        position: PopupMenuPosition.under,
+                        itemBuilder: (ctx) => [
+                          const PopupMenuItem(
+                            value: 'scan_sources',
+                            child: _MenuEntryRow(
+                              icon: Icons.qr_code_scanner_rounded,
+                              label: '扫描下载目录导入源',
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'pick_source',
+                            child: _MenuEntryRow(
+                              icon: Icons.folder_open_rounded,
+                              label: '从本地文件选择导入源',
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'manage_sources',
+                            child: _MenuEntryRow(
+                              icon: Icons.hub_outlined,
+                              label: '管理解析源',
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                          if (isLocalMode) ...[
+                            const PopupMenuItem(
+                              value: 'add_local_videos',
+                              child: _MenuEntryRow(
+                                icon: Icons.video_call_outlined,
+                                label: '添加本地视频',
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'toggle_view',
+                              child: _MenuEntryRow(
+                                icon: _isGridMode
+                                    ? Icons.view_agenda_outlined
+                                    : Icons.grid_view_rounded,
+                                label: _isGridMode ? '切换列表视图' : '切换网格视图',
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'rescan_local',
+                              child: _MenuEntryRow(
+                                icon: Icons.refresh_rounded,
+                                label: '重新扫描本地视频',
+                              ),
+                            ),
+                            const PopupMenuDivider(),
+                          ],
+                          const PopupMenuItem(
+                            value: 'downloads',
+                            child: _MenuEntryRow(
+                              icon: Icons.download_done_rounded,
+                              label: '下载管理',
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'history',
+                            child: _MenuEntryRow(
+                              icon: Icons.history_rounded,
+                              label: '观看历史',
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'settings',
+                            child: _MenuEntryRow(
+                              icon: Icons.settings_outlined,
+                              label: '设置',
+                            ),
+                          ),
+                        ],
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: colors.mutedSurface,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(Icons.more_horiz_rounded, size: 20),
+                        ),
                       ),
                     ],
                   ),
                 ),
               ),
 
-              // 最近一次本地观看续播轻条
-              if (latestLocal != null)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
-                    child: _ContinueWatchingPill(
-                      record: latestLocal,
-                      onTap: () => _resumeLastLocalHistory(latestLocal!),
+              // 顶部一排来源切换条（本地 | 各已导入源 | + 导入）
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 44,
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 4,
                     ),
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _SourceSwitchPill(
+                        label: '本地',
+                        icon: Icons.smartphone_rounded,
+                        selected: activeEntry == null,
+                        onTap: () => _selectSourceTab(null),
+                      ),
+                      for (final entry in visibleSources) ...[
+                        const SizedBox(width: 8),
+                        _SourceSwitchPill(
+                          label: entry.manifest.name,
+                          selected: activeEntry?.manifest.id == entry.manifest.id,
+                          onTap: () => _selectSourceTab(
+                            entry.manifest.id,
+                            manifest: entry.manifest,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      _SourceImportPill(
+                        onTap: _openDownloadScanner,
+                      ),
+                    ],
                   ),
                 ),
+              ),
 
-              // 文件夹筛选胶囊条
-              if (folders.length > 2)
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: 44,
-                    child: ListView.separated(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 4,
+              // 主体内容：根据当前选中的来源切换本地或远程源列表
+              if (activeEntry == null) ...[
+                // 最近一次本地观看续播轻条
+                if (latestLocal != null)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+                      child: _ContinueWatchingPill(
+                        record: latestLocal,
+                        onTap: () => _resumeLastLocalHistory(latestLocal!),
                       ),
-                      scrollDirection: Axis.horizontal,
-                      itemCount: folders.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (ctx, idx) {
-                        final folder = folders[idx];
-                        final selected = folder == activeFolder;
-                        return GestureDetector(
-                          onTap: () => setState(() => _selectedFolder = folder),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 7,
-                            ),
-                            decoration: BoxDecoration(
-                              color: selected
-                                  ? theme.colorScheme.primary
-                                  : colors.mutedSurface,
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Text(
-                              folder,
-                              style: TextStyle(
-                                color: selected
-                                    ? theme.colorScheme.onPrimary
-                                    : colors.subtleText,
-                                fontSize: 12.5,
-                                fontWeight: selected
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
+                    ),
+                  ),
+
+                // 本地文件夹筛选胶囊条
+                if (folders.length > 2)
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: 40,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
+                        ),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: folders.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (ctx, idx) {
+                          final folder = folders[idx];
+                          final selected = folder == activeFolder;
+                          return _SecondaryFilterPill(
+                            label: folder,
+                            selected: selected,
+                            onTap: () =>
+                                setState(() => _selectedFolder = folder),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+
+                if (_loadingLocal && _videos.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: CircularProgressIndicator(strokeWidth: 2.2),
+                    ),
+                  )
+                else if (displayedVideos.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _LocalEmptyState(
+                      permissionDenied: _permissionDenied,
+                      onRequestPermission: _requestPermissionAndScan,
+                      onPickFiles: _pickManualVideos,
+                      onGoSources: _openDownloadScanner,
+                    ),
+                  )
+                else if (_isGridMode)
+                  SliverLayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final w = constraints.crossAxisExtent;
+                      final cols = w >= 1000
+                          ? 5
+                          : (w >= 700 ? 4 : (w >= 480 ? 3 : 2));
+                      return SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                        sliver: SliverGrid(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: cols,
+                            mainAxisSpacing: 16,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 0.64,
                           ),
+                          delegate: SliverChildBuilderDelegate(
+                            (ctx, idx) {
+                              final item = displayedVideos[idx];
+                              return _LocalVideoPosterCard(
+                                item: item,
+                                colorIndex: idx,
+                                onTap: () =>
+                                    _openInShortPlayer(displayedVideos, idx),
+                                onLongPress: item.isUserAdded
+                                    ? () => _confirmRemoveManual(item)
+                                    : null,
+                              );
+                            },
+                            childCount: displayedVideos.length,
+                          ),
+                        ),
+                      );
+                    },
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                    sliver: SliverList.separated(
+                      itemCount: displayedVideos.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (ctx, idx) {
+                        final item = displayedVideos[idx];
+                        return _LocalVideoListTile(
+                          item: item,
+                          onTap: () =>
+                              _openInShortPlayer(displayedVideos, idx),
+                          onLongPress: item.isUserAdded
+                              ? () => _confirmRemoveManual(item)
+                              : null,
                         );
                       },
                     ),
                   ),
-                ),
-
-              // 加载中 / 空态 / 权限缺失 / 视频列表
-              if (_loading && _videos.isEmpty)
-                const SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: Center(
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  ),
-                )
-              else if (displayed.isEmpty)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: _LocalEmptyState(
-                    permissionDenied: _permissionDenied,
-                    onRequestPermission: _requestPermissionAndScan,
-                    onPickFiles: _pickManualVideos,
-                    onGoSources: () => context.go(AppRoutePaths.sources),
-                  ),
-                )
-              else if (_isGridMode)
-                SliverLayoutBuilder(
-                  builder: (ctx, constraints) {
-                    final w = constraints.crossAxisExtent;
-                    final cols = w >= 1000
-                        ? 5
-                        : (w >= 700 ? 4 : (w >= 480 ? 3 : 2));
-                    return SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 96),
-                      sliver: SliverGrid(
-                        gridDelegate:
-                            SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: cols,
-                          mainAxisSpacing: 16,
-                          crossAxisSpacing: 12,
-                          childAspectRatio: 0.64,
+              ] else ...[
+                // 选中远程源时的分类筛选胶囊条
+                if (remoteFeed != null && remoteFeed.tabs.length > 1)
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: 40,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 4,
                         ),
-                        delegate: SliverChildBuilderDelegate(
-                          (ctx, idx) {
-                            final item = displayed[idx];
-                            return _LocalVideoPosterCard(
-                              item: item,
-                              colorIndex: idx,
-                              onTap: () => _openInShortPlayer(displayed, idx),
-                              onLongPress: item.isUserAdded
-                                  ? () => _confirmRemoveManual(item)
-                                  : null,
-                            );
-                          },
-                          childCount: displayed.length,
-                        ),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: remoteFeed.tabs.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (ctx, idx) {
+                          final tab = remoteFeed.tabs[idx];
+                          final selected = idx == remoteFeed.selectedTabIndex;
+                          return _SecondaryFilterPill(
+                            label: tab.title,
+                            selected: selected,
+                            onTap: () => _loadSourceTabContent(
+                              activeEntry!.manifest,
+                              idx,
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                )
-              else
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 96),
-                  sliver: SliverList.separated(
-                    itemCount: displayed.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (ctx, idx) {
-                      final item = displayed[idx];
-                      return _LocalVideoListTile(
-                        item: item,
-                        onTap: () => _openInShortPlayer(displayed, idx),
-                        onLongPress: item.isUserAdded
-                            ? () => _confirmRemoveManual(item)
-                            : null,
+                    ),
+                  ),
+
+                if (remoteFeed == null ||
+                    remoteFeed.loadingTabs ||
+                    (remoteFeed.loadingPage && remoteFeed.items.isEmpty))
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: CircularProgressIndicator(strokeWidth: 2.2),
+                    ),
+                  )
+                else if (remoteFeed.error != null && remoteFeed.items.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: AppErrorView(
+                      error: remoteFeed.error!,
+                      onRetry: () => _ensureSourceLoaded(
+                        activeEntry!.manifest,
+                        forceRefresh: true,
+                      ),
+                      secondaryLabel: '查看运行日志',
+                      onSecondaryAction: () =>
+                          context.push(AppRoutePaths.sourceLogs),
+                    ),
+                  )
+                else if (remoteFeed.items.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: AppEmptyView(
+                      icon: Icons.movie_filter_outlined,
+                      title: '当前分类暂无内容',
+                      subtitle: '可以切换上方分类标签，或点击右上角搜索查找作品。',
+                      actionLabel: '重新加载',
+                      onAction: () => _loadSourceTabContent(
+                        activeEntry!.manifest,
+                        remoteFeed.selectedTabIndex,
+                      ),
+                    ),
+                  )
+                else ...[
+                  SliverLayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final w = constraints.crossAxisExtent;
+                      final cols = w >= 1000
+                          ? 5
+                          : (w >= 700 ? 4 : (w >= 480 ? 3 : 2));
+                      return SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                        sliver: SliverGrid(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: cols,
+                            mainAxisSpacing: 16,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 0.60,
+                          ),
+                          delegate: SliverChildBuilderDelegate(
+                            (ctx, idx) {
+                              final item = remoteFeed.items[idx];
+                              return _RemotePosterGridCard(
+                                item: item,
+                                onTap: () => _openRemoteShortFeed(
+                                  activeEntry!.manifest,
+                                  remoteFeed,
+                                  idx,
+                                ),
+                              );
+                            },
+                            childCount: remoteFeed.items.length,
+                          ),
+                        ),
                       );
                     },
                   ),
-                ),
+                  if (remoteFeed.loadingMore)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                ],
+              ],
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _MenuEntryRow extends StatelessWidget {
+  const _MenuEntryRow({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 19),
+        const SizedBox(width: 10),
+        Text(label, style: const TextStyle(fontWeight: FontWeight.w500)),
+      ],
     );
   }
 }
@@ -436,11 +1067,13 @@ class _HeaderIconButton extends StatelessWidget {
     required this.tooltip,
     required this.icon,
     required this.onTap,
+    this.badgeCount = 0,
   });
 
   final String tooltip;
   final IconData icon;
   final VoidCallback onTap;
+  final int badgeCount;
 
   @override
   Widget build(BuildContext context) {
@@ -450,15 +1083,182 @@ class _HeaderIconButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
-        child: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: colors.mutedSurface,
-            borderRadius: BorderRadius.circular(12),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: colors.mutedSurface,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              alignment: Alignment.center,
+              child: Icon(icon, size: 20),
+            ),
+            if (badgeCount > 0)
+              Positioned(
+                top: -3,
+                right: -3,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.accentRed,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    badgeCount > 9 ? '9+' : '$badgeCount',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceSwitchPill extends StatelessWidget {
+  const _SourceSwitchPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? theme.colorScheme.primary : colors.mutedSurface,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: 14,
+                color: selected
+                    ? theme.colorScheme.onPrimary
+                    : colors.subtleText,
+              ),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                color: selected
+                    ? theme.colorScheme.onPrimary
+                    : theme.colorScheme.onSurface,
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceImportPill extends StatelessWidget {
+  const _SourceImportPill({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: colors.mutedSurface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: colors.cardBorder, width: 0.75),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.add_rounded, size: 15, color: colors.subtleText),
+            const SizedBox(width: 3),
+            Text(
+              '导入',
+              style: TextStyle(
+                color: colors.subtleText,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SecondaryFilterPill extends StatelessWidget {
+  const _SecondaryFilterPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected
+              ? theme.colorScheme.primary.withValues(alpha: 0.14)
+              : colors.mutedSurface.withValues(alpha: 0.75),
+          borderRadius: BorderRadius.circular(16),
+          border: selected
+              ? Border.all(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.45),
+                  width: 0.8,
+                )
+              : null,
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? theme.colorScheme.primary : colors.subtleText,
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: 20),
         ),
       ),
     );
@@ -535,6 +1335,83 @@ class _ContinueWatchingPill extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _RemotePosterGridCard extends StatelessWidget {
+  const _RemotePosterGridCard({required this.item, required this.onTap});
+
+  final MediaItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: colors.cardBorder, width: 0.75),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MediaCoverImage(
+                    resource: item.cover,
+                    fit: BoxFit.cover,
+                    placeholderIcon: Icons.movie_creation_outlined,
+                  ),
+                  if (item.badge != null && item.badge!.trim().isNotEmpty)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: _CardGlassChip(label: item.badge!.trim()),
+                    ),
+                  if (item.durationText != null &&
+                      item.durationText!.trim().isNotEmpty)
+                    Positioned(
+                      bottom: 8,
+                      right: 8,
+                      child: _CardGlassChip(label: item.durationText!.trim()),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontSize: 13.5,
+              height: 1.25,
+            ),
+          ),
+          if (item.subtitle != null && item.subtitle!.trim().isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              item.subtitle!.trim(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.subtleText,
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -644,8 +1521,7 @@ class _LocalVideoPosterCard extends StatelessWidget {
                     left: 10,
                     child: Row(
                       children: [
-                        if (ext.isNotEmpty)
-                          _CardGlassChip(label: ext),
+                        if (ext.isNotEmpty) _CardGlassChip(label: ext),
                         if (quality != null) ...[
                           const SizedBox(width: 4),
                           _CardGlassChip(label: quality),
@@ -883,7 +1759,7 @@ class _LocalEmptyState extends StatelessWidget {
               Text(
                 permissionDenied
                     ? '开启本地媒体访问权限后，即可用短视频沉浸手势流畅刷看设备里的全部视频。'
-                    : '你可以挑选手机相册或文件夹里的视频文件，也可以在「源」中扫描导入下载目录下的扩展解析源。',
+                    : '你可以挑选手机相册或文件夹里的视频文件，也可以在顶部点击「+ 导入」扫描下载目录扩展源。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.subtleText,
@@ -918,7 +1794,7 @@ class _LocalEmptyState extends StatelessWidget {
               TextButton(
                 onPressed: onGoSources,
                 child: Text(
-                  '前往扫描本地扩展源 →',
+                  '扫描下载目录导入扩展源 →',
                   style: TextStyle(color: colors.subtleText),
                 ),
               ),

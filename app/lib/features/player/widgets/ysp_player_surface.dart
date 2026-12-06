@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
+import 'package:path/path.dart' as p;
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:video_player/video_player.dart' as vp;
 import 'package:volume_controller/volume_controller.dart';
@@ -440,13 +441,31 @@ class YspPlayerController extends ChangeNotifier {
     // 在经过本地反代改写 URL 前先识别媒体封装提示，确保无扩展名反代路径也能按 HLS/DASH 解析
     final formatHint = _inferNativeVideoFormat(playUrl, targetStream.format);
 
-    // 2. 携带解密规则或自定义请求头的 HTTP 流统一经由 LocalMediaProxyServer 代理转发（全链路透传清单与分片头）
+    // 2. 本地离线 .m3u8 清单需经本地静态目录挂载，以便 Media3 按相对路径加载分片与密钥
     final needsDecrypt =
         targetStream.decrypt != null && targetStream.decrypt!.isEnabled;
     final lowerPlayUrl = playUrl.toLowerCase();
     final isHttpStream =
         lowerPlayUrl.startsWith('http://') || lowerPlayUrl.startsWith('https://');
-    if (!_usingLocalCache &&
+    if (!isHttpStream &&
+        proxyServer != null &&
+        (lowerPlayUrl.endsWith('.m3u8') || lowerPlayUrl.endsWith('.m3u'))) {
+      if (!proxyServer.isRunning) {
+        try {
+          await proxyServer.start();
+        } catch (_) {}
+      }
+      final localPath = playUrl.startsWith('file://')
+          ? Uri.parse(playUrl).toFilePath()
+          : playUrl;
+      final mountBase = proxyServer.registerLocalDirectory(
+        File(localPath).parent,
+      );
+      if (mountBase.isNotEmpty) {
+        playUrl = '$mountBase/${Uri.encodeComponent(p.basename(localPath))}';
+        headers = const {};
+      }
+    } else if (!_usingLocalCache &&
         proxyServer != null &&
         (needsDecrypt || (isHttpStream && headers.isNotEmpty))) {
       if (!proxyServer.isRunning) {
@@ -515,7 +534,25 @@ class YspPlayerController extends ChangeNotifier {
     final lowerUrl = url.toLowerCase();
     final isHttpStream =
         lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://');
-    if (proxyServer != null &&
+    if (!isHttpStream &&
+        proxyServer != null &&
+        (lowerUrl.endsWith('.m3u8') || lowerUrl.endsWith('.m3u'))) {
+      if (!proxyServer.isRunning) {
+        try {
+          await proxyServer.start();
+        } catch (_) {}
+      }
+      final localPath = url.startsWith('file://')
+          ? Uri.parse(url).toFilePath()
+          : url;
+      final mountBase = proxyServer.registerLocalDirectory(
+        File(localPath).parent,
+      );
+      if (mountBase.isNotEmpty) {
+        url = '$mountBase/${Uri.encodeComponent(p.basename(localPath))}';
+        headers = const {};
+      }
+    } else if (proxyServer != null &&
         (needsDecrypt || (isHttpStream && headers.isNotEmpty))) {
       if (!proxyServer.isRunning) {
         try {
@@ -1146,16 +1183,19 @@ class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
   Future<void> _togglePlayPause() async {
     final wasPlaying = widget.controller.playing;
     await widget.controller.playOrPause();
-    _showCenterFeedback(
-      wasPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-    );
+    // 沉浸模式下由外层统一渲染唯一居中磨砂暂停图标，避免双图标重叠
+    if (!widget.immersiveOnly) {
+      _showCenterFeedback(
+        wasPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+      );
+    }
     _restartHideTimer();
   }
 
   // ==================== 手势交互逻辑 ====================
 
   void _onLongPressStart(LongPressStartDetails details) {
-    if (_locked || widget.immersiveOnly) return;
+    if (_locked) return;
     final settings = ref.read(appSettingsProvider).value ?? const AppSettings();
     _rateBeforeLongPress = widget.controller.rate;
     _isLongPressSpeeding = true;
@@ -1442,10 +1482,12 @@ class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
           loopPlay: ctrl.loopPlay,
           autoPlayNext: ctrl.autoPlayNext,
           sleepTimer: ctrl.sleepPreset,
+          sleepRemaining: ctrl.sleepRemaining,
           danmakuEnabled: ctrl.danmakuEnabled,
           danmakuOpacity: ctrl.danmakuOpacity,
           danmakuFontSize: ctrl.danmakuFontSize,
           danmakuAreaRatio: ctrl.danmakuAreaRatio,
+          hasDanmaku: ctrl.danmakuItems.isNotEmpty,
           availableStreams: ctrl.availableStreams,
           selectedStreamIndex: ctrl.selectedStreamIndex,
           selectedSubtitleIndex: ctrl.selectedSubtitleIndex,
@@ -1829,7 +1871,7 @@ class _YspPlayerSurfaceState extends ConsumerState<YspPlayerSurface> {
   Widget _buildGestureHud(YspPlayerController ctrl) {
     if (_hudType == _GestureHudType.speed) {
       return Positioned(
-        top: 24,
+        top: widget.immersiveOnly ? 58 : 24,
         left: 0,
         right: 0,
         child: Center(

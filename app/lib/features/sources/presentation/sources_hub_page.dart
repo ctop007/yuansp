@@ -9,12 +9,12 @@ import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../widgets/download_source_scanner_sheet.dart';
 
-/// 解析源管理中心：参考旧版 HomeFragment 极简理念，仅通过“扫描下载目录”或“本地挑选文件”导入扩展解析源。
+/// 二级解析源管理中心：仅通过“扫描下载目录”或“本地挑选文件”导入扩展解析源。
 class SourcesHubPage extends ConsumerWidget {
   const SourcesHubPage({super.key});
 
   Future<void> _openDownloadScanner(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    await showModalBottomSheet<String?>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -37,7 +37,7 @@ class SourcesHubPage extends ConsumerWidget {
           .read(deviceStorageServiceProvider)
           .parseLocalSourceFile(path);
       if (!context.mounted) return;
-      context.push(
+      await context.push(
         AppRoutePaths.sourcePreview,
         extra: SourceImportPreviewArgs(
           manifest: parsed.manifest,
@@ -99,6 +99,21 @@ class SourcesHubPage extends ConsumerWidget {
               ],
               const SizedBox(height: 14),
               ListTile(
+                leading: const Icon(Icons.play_circle_outline_rounded),
+                title: const Text('在首页切到此源'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  ref
+                      .read(activeSourceIdProvider.notifier)
+                      .select(entry.manifest.id);
+                  if (context.canPop()) {
+                    context.pop();
+                  } else {
+                    context.go(AppRoutePaths.home);
+                  }
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.code_rounded),
                 title: const Text('查看源码与编辑'),
                 onTap: () {
@@ -142,7 +157,7 @@ class SourcesHubPage extends ConsumerWidget {
                       ? Icons.visibility_outlined
                       : Icons.visibility_off_outlined,
                 ),
-                title: Text(isHidden ? '取消隐藏' : '隐藏此源（长按顶部「解析源」显示）'),
+                title: Text(isHidden ? '取消隐藏' : '隐藏此源（长按标题可显示）'),
                 onTap: () async {
                   Navigator.pop(ctx);
                   await db.setSourceHidden(entry.manifest.id, !isHidden);
@@ -163,7 +178,8 @@ class SourcesHubPage extends ConsumerWidget {
                     context: context,
                     builder: (dCtx) => AlertDialog(
                       title: const Text('删除解析源'),
-                      content: Text('确定删除「${entry.manifest.name}」吗？删除后需重新从本地文件导入。'),
+                      content:
+                          Text('确定删除「${entry.manifest.name}」吗？删除后需重新从本地文件导入。'),
                       actions: [
                         TextButton(
                           onPressed: () => Navigator.pop(dCtx, false),
@@ -177,6 +193,10 @@ class SourcesHubPage extends ConsumerWidget {
                     ),
                   );
                   if (confirmed == true) {
+                    if (ref.read(activeSourceIdProvider) ==
+                        entry.manifest.id) {
+                      ref.read(activeSourceIdProvider.notifier).select(null);
+                    }
                     await db.deleteInstalledSource(entry.manifest.id);
                   }
                 },
@@ -202,237 +222,206 @@ class SourcesHubPage extends ConsumerWidget {
     );
 
     return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: CustomScrollView(
-          slivers: [
-            // 顶部标题栏：长按「解析源」切换显示隐藏源（复用旧版秘密模块交互）
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                child: Row(
-                  children: [
-                    GestureDetector(
-                      onLongPress: () {
-                        ref
-                            .read(appSettingsProvider.notifier)
-                            .toggleHiddenSourcesVisible();
-                        final next = !(ref
-                                .read(appSettingsProvider)
-                                .value
-                                ?.showHiddenSources ??
-                            false);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              next ? '已显示已隐藏的解析源' : '已隐藏私密解析源',
-                            ),
-                          ),
-                        );
-                      },
-                      child: Row(
-                        children: [
-                          Text(
-                            '解析源',
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.6,
-                            ),
-                          ),
-                          if (showHidden) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: colors.accentRed,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    FilledButton.icon(
-                      onPressed: () => _openDownloadScanner(context),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                      ),
-                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
-                      label: const Text('扫描导入'),
-                    ),
-                  ],
+      appBar: AppBar(
+        title: GestureDetector(
+          onLongPress: () {
+            ref
+                .read(appSettingsProvider.notifier)
+                .toggleHiddenSourcesVisible();
+            final next = !(ref
+                    .read(appSettingsProvider)
+                    .value
+                    ?.showHiddenSources ??
+                false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(next ? '已显示已隐藏的解析源' : '已隐藏私密解析源'),
+              ),
+            );
+          },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('解析源管理'),
+              if (showHidden) ...[
+                const SizedBox(width: 8),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: colors.accentRed,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.icon(
+              onPressed: () => _openDownloadScanner(context),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
                 ),
               ),
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+              label: const Text('扫描导入'),
             ),
-
-            visible.when(
-              loading: () => const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
-              ),
-              error: (err, _) => SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: Text('读取源列表失败：$err')),
-              ),
-              data: (entries) {
-                if (entries.isEmpty) {
-                  return SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 340),
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 68,
-                                height: 68,
-                                decoration: BoxDecoration(
-                                  color: colors.mutedSurface,
-                                  borderRadius: BorderRadius.circular(22),
-                                ),
-                                child: Icon(
-                                  Icons.qr_code_scanner_rounded,
-                                  size: 32,
-                                  color: theme.colorScheme.onSurface,
-                                ),
-                              ),
-                              const SizedBox(height: 18),
-                              Text(
-                                '尚未添加解析源',
-                                style: theme.textTheme.titleLarge?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                '本应用不提供任何线上导入入口。请将 .ysp.json 或 .js 解析源下载到手机 Download 目录后，点击下方按钮扫描导入。',
-                                textAlign: TextAlign.center,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: colors.subtleText,
-                                  height: 1.5,
-                                ),
-                              ),
-                              const SizedBox(height: 22),
-                              SizedBox(
-                                width: double.infinity,
-                                child: FilledButton.icon(
-                                  onPressed: () =>
-                                      _openDownloadScanner(context),
-                                  icon: const Icon(
-                                    Icons.qr_code_scanner_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('扫描下载目录导入'),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              SizedBox(
-                                width: double.infinity,
-                                child: OutlinedButton(
-                                  onPressed: () =>
-                                      _pickLocalSourceFile(context, ref),
-                                  child: const Text('从本地文件选择器导入'),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }
-
-                return SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 96),
-                  sliver: SliverList(
-                    delegate: SliverChildListDelegate([
-                      for (var i = 0; i < entries.length; i++) ...[
-                        _SourceModuleCard(
-                          entry: entries[i],
-                          onTap: () {
-                            ref
-                                .read(activeSourceIdProvider.notifier)
-                                .select(entries[i].manifest.id);
-                            context.push(
-                              AppRoutePaths.sourceFeed,
-                              extra: SourceFeedRouteArgs(
-                                source: entries[i].manifest,
-                              ),
-                            );
-                          },
-                          onLongPress: () =>
-                              _showSourceActions(context, ref, entries[i]),
-                          onMoreTap: () =>
-                              _showSourceActions(context, ref, entries[i]),
-                          onSearchTap: (entries[i].manifest.capabilities.isEmpty ||
-                                  entries[i].manifest.capabilities.contains(
-                                        SourceCapability.search,
-                                      ))
-                              ? () {
-                                  context.push(
-                                    AppRoutePaths.search,
-                                    extra: SearchRouteArgs(
-                                      initialSourceId: entries[i].manifest.id,
-                                    ),
-                                  );
-                                }
-                              : null,
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      // 底部快速扫码导入条（参考旧版 HomeFragment 底部添加模块卡片）
-                      InkWell(
-                        onTap: () => _openDownloadScanner(context),
-                        borderRadius: BorderRadius.circular(18),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 16,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerLowest,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(
-                              color: colors.cardBorder,
-                              width: 0.75,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.qr_code_scanner_rounded,
-                                size: 18,
-                                color: colors.subtleText,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '扫描下载目录添加更多解析源',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: colors.subtleText,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ),
-                );
-              },
-            ),
-          ],
+          ),
+        ],
+      ),
+      body: visible.when(
+        loading: () => const Center(
+          child: CircularProgressIndicator(strokeWidth: 2.2),
         ),
+        error: (err, _) => Center(child: Text('读取源列表失败：$err')),
+        data: (entries) {
+          if (entries.isEmpty) {
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 68,
+                        height: 68,
+                        decoration: BoxDecoration(
+                          color: colors.mutedSurface,
+                          borderRadius: BorderRadius.circular(22),
+                        ),
+                        child: Icon(
+                          Icons.qr_code_scanner_rounded,
+                          size: 32,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        '尚未添加解析源',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '本应用不提供任何线上导入入口。请将 .ysp.json 或 .js 解析源下载到手机 Download 目录后，点击下方按钮扫描导入。',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.subtleText,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: () => _openDownloadScanner(context),
+                          icon: const Icon(
+                            Icons.qr_code_scanner_rounded,
+                            size: 18,
+                          ),
+                          label: const Text('扫描下载目录导入'),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton(
+                          onPressed: () => _pickLocalSourceFile(context, ref),
+                          child: const Text('从本地文件选择器导入'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+            children: [
+              for (var i = 0; i < entries.length; i++) ...[
+                _SourceModuleCard(
+                  entry: entries[i],
+                  onTap: () {
+                    ref
+                        .read(activeSourceIdProvider.notifier)
+                        .select(entries[i].manifest.id);
+                    if (context.canPop()) {
+                      context.pop();
+                    } else {
+                      context.go(AppRoutePaths.home);
+                    }
+                  },
+                  onLongPress: () =>
+                      _showSourceActions(context, ref, entries[i]),
+                  onMoreTap: () =>
+                      _showSourceActions(context, ref, entries[i]),
+                  onSearchTap: (entries[i].manifest.capabilities.isEmpty ||
+                          entries[i]
+                              .manifest
+                              .capabilities
+                              .contains(SourceCapability.search))
+                      ? () {
+                          context.push(
+                            AppRoutePaths.search,
+                            extra: SearchRouteArgs(
+                              initialSourceId: entries[i].manifest.id,
+                            ),
+                          );
+                        }
+                      : null,
+                ),
+                const SizedBox(height: 12),
+              ],
+              InkWell(
+                onTap: () => _openDownloadScanner(context),
+                borderRadius: BorderRadius.circular(18),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: colors.cardBorder,
+                      width: 0.75,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.qr_code_scanner_rounded,
+                        size: 18,
+                        color: colors.subtleText,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '扫描下载目录添加更多解析源',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.subtleText,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

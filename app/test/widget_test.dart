@@ -19,6 +19,7 @@ import 'package:yuansp_app/core/database/app_database.dart';
 import 'package:yuansp_app/core/network/ysp_network_image.dart';
 import 'package:yuansp_app/core/providers/app_providers.dart';
 import 'package:yuansp_app/core/storage/device_storage_service.dart';
+import 'package:yuansp_app/shared/widgets/media_cover_image.dart';
 
 /// 用于 Widget 测试的隔离本地存储服务桩实现（避免触碰宿主机文件系统）。
 class _MockDeviceStorageService extends DeviceStorageService {
@@ -59,7 +60,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('YuanspApp 极简 3-Tab 本地与扩展源架构 Widget 测试', () {
+  group('YuanspApp v3.0 无底部导航极简架构与封面解密测试', () {
     Widget buildTestHost({
       required AppDatabase db,
       required Size viewportSize,
@@ -101,7 +102,9 @@ void main() {
       });
     }
 
-    testWidgets('手机窄屏默认进入本地视频主屏，0 预设远程源并支持亮暗主题切换', (tester) async {
+    testWidgets('首页无底部与侧边导航栏，支持顶部来源切换条与右上角菜单进入二级设置页', (
+      tester,
+    ) async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final tempRoot = Directory.systemTemp.createTempSync('ysp_wt_phone_');
 
@@ -121,36 +124,45 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 验证极简 3-Tab 导航存在
-      expect(find.byType(NavigationBar), findsOneWidget);
-      expect(find.text('本地'), findsOneWidget);
-      expect(find.text('源'), findsOneWidget);
-      expect(find.text('我的'), findsOneWidget);
+      // 验证彻底移除了底部导航栏与侧边导航栏
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.byType(NavigationRail), findsNothing);
 
-      // 验证本地视频主屏展示本地视频条目
-      expect(find.text('本地视频'), findsOneWidget);
+      // 验证顶部标题、来源切换胶囊与本地视频列表
+      expect(find.text('猿视频'), findsOneWidget);
+      expect(find.text('本地'), findsOneWidget);
+      expect(find.text('导入'), findsOneWidget);
       expect(find.text('sample_clip'), findsOneWidget);
 
-      // 切换「源」Tab，确认默认 0 远程源且仅展示扫描下载目录导入入口
-      await tester.tap(find.text('源'));
+      // 打开右上角「⋯」更多菜单，进入二级「设置」页
+      await tester.tap(find.byTooltip('更多菜单'));
       await tester.pumpAndSettle();
-      expect(find.text('解析源'), findsOneWidget);
-      expect(find.text('尚未添加解析源'), findsOneWidget);
-      expect(find.text('扫描下载目录导入'), findsOneWidget);
+      expect(find.text('扫描下载目录导入源'), findsOneWidget);
+      expect(find.text('管理解析源'), findsOneWidget);
+      expect(find.text('下载管理'), findsOneWidget);
+      expect(find.text('观看历史'), findsOneWidget);
+      expect(find.text('设置'), findsOneWidget);
 
-      // 切换「我的」Tab 并点击切换深色主题
-      await tester.tap(find.text('我的'));
+      await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
+
+      // 验证二级设置页无收藏卡片且可切换深色主题
+      expect(find.text('我的收藏'), findsNothing);
       expect(find.text('外观主题'), findsOneWidget);
       await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
       final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
       expect(materialApp.themeMode, equals(ThemeMode.dark));
 
+      // 验证二级设置页可通过返回按钮回到首页
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('猿视频'), findsOneWidget);
+
       await cleanupTreeAndDb(tester, db, tempRoot);
     });
 
-    testWidgets('平板宽屏自动切换左侧 3-Tab NavigationRail 响应式布局', (tester) async {
+    testWidgets('平板宽屏同样保持无底部/侧边导航的极简顶部切换设计', (tester) async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       final tempRoot = Directory.systemTemp.createTempSync('ysp_wt_tablet_');
 
@@ -170,11 +182,52 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(NavigationRail), findsNothing);
       expect(find.byType(NavigationBar), findsNothing);
-      expect(find.text('本地视频'), findsOneWidget);
+      expect(find.text('猿视频'), findsOneWidget);
+      expect(find.text('sample_clip'), findsOneWidget);
 
       await cleanupTreeAndDb(tester, db, tempRoot);
+    });
+
+    test('MediaCoverImage.encodeResource 与 decodeFlexible 支持普通地址及加密配置双向编解码', () {
+      // 1. 纯 URL 编解码
+      const plainUrl = 'https://cdn.example.com/poster.jpg';
+      final encodedPlain = MediaCoverImage.encodeResource(
+        const MediaResource(url: plainUrl),
+      );
+      expect(encodedPlain, equals(plainUrl));
+      expect(MediaCoverImage.decodeFlexible(encodedPlain)?.url, equals(plainUrl));
+
+      // 2. 本地路径编解码
+      const localPath = '/storage/emulated/0/Movies/cover.jpg';
+      expect(
+        MediaCoverImage.decodeFlexible(localPath)?.url,
+        equals(localPath),
+      );
+
+      // 3. 携带请求头与 AES-CBC 解密配置的资源双向序列化
+      const encryptedCover = MediaResource(
+        url: 'https://cdn.example.com/secret.img',
+        headers: {'Referer': 'https://origin.example/'},
+        decrypt: MediaDecryptSpec(
+          algorithm: MediaDecryptAlgorithm.aesCbc,
+          key: 'f5d965df75336270',
+          iv: '97b60394abc2fbe1',
+          headerMagicCheck: true,
+        ),
+      );
+      final encodedJson = MediaCoverImage.encodeResource(encryptedCover);
+      expect(encodedJson, isNotNull);
+      expect(encodedJson!.startsWith('{'), isTrue);
+
+      final decoded = MediaCoverImage.decodeFlexible(encodedJson);
+      expect(decoded, isNotNull);
+      expect(decoded!.url, equals(encryptedCover.url));
+      expect(decoded.headers['Referer'], equals('https://origin.example/'));
+      expect(decoded.decrypt?.algorithm, equals(MediaDecryptAlgorithm.aesCbc));
+      expect(decoded.decrypt?.key, equals('f5d965df75336270'));
+      expect(decoded.decrypt?.iv, equals('97b60394abc2fbe1'));
     });
 
     testWidgets('YspDecryptedImageProvider 可在后台 Isolate 正常解密 AES-128-CBC 图片', (

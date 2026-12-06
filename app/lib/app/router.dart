@@ -18,12 +18,10 @@ import '../features/sources/presentation/source_logs_page.dart';
 import '../features/sources/presentation/sources_hub_page.dart';
 import '../features/toolbox/presentation/toolbox_page.dart';
 import '../shared/widgets/state_views.dart';
-import 'responsive_shell.dart';
 
-/// 全局应用路由实例 Provider（极简 3-Tab 外壳 + 短视频沉浸播放与本地导入子页）。
+/// 全局应用路由实例 Provider（无底部导航栏的极简单主屏 + 二三级沉浸功能页）。
 final appRouterProvider = Provider<GoRouter>((ref) {
   final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
-  final shellNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'shell');
 
   final router = GoRouter(
     navigatorKey: rootNavigatorKey,
@@ -33,37 +31,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       message: '未找到对应路由路径：${state.uri}',
     ),
     routes: [
-      ShellRoute(
-        navigatorKey: shellNavigatorKey,
-        builder: (context, state, child) {
-          return ResponsiveShell(
-            currentPath: state.uri.path,
-            child: child,
-          );
-        },
-        routes: [
-          GoRoute(
-            path: AppRoutePaths.home,
-            pageBuilder: (context, state) => NoTransitionPage<void>(
-              key: state.pageKey,
-              child: const LocalPlayerHomePage(),
-            ),
-          ),
-          GoRoute(
-            path: AppRoutePaths.sources,
-            pageBuilder: (context, state) => NoTransitionPage<void>(
-              key: state.pageKey,
-              child: const SourcesHubPage(),
-            ),
-          ),
-          GoRoute(
-            path: AppRoutePaths.mine,
-            pageBuilder: (context, state) => NoTransitionPage<void>(
-              key: state.pageKey,
-              child: const MinePage(),
-            ),
-          ),
-        ],
+      GoRoute(
+        path: AppRoutePaths.home,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const LocalPlayerHomePage(),
+      ),
+      GoRoute(
+        path: AppRoutePaths.sources,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const SourcesHubPage(),
+      ),
+      GoRoute(
+        path: AppRoutePaths.mine,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const MinePage(),
       ),
       GoRoute(
         path: AppRoutePaths.sourceFeed,
@@ -73,7 +54,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           if (args == null) {
             return const _RouteFallbackPage(
               title: '缺少解析源参数',
-              message: '未接收到有效的解析源信息，请从「源」页面重新打开。',
+              message: '未接收到有效的解析源信息，请从「解析源管理」页面重新打开。',
             );
           }
           return SourceFeedPage(args: args);

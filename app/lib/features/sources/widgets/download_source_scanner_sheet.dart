@@ -117,6 +117,7 @@ class _DownloadSourceScannerSheetState
     final storage = ref.read(deviceStorageServiceProvider);
     final db = ref.read(appDatabaseProvider);
     var successCount = 0;
+    String? lastImportedSourceId;
     String? firstError;
 
     for (final file in files) {
@@ -143,6 +144,7 @@ class _DownloadSourceScannerSheetState
             updatedAt: drift.Value(now),
           ),
         );
+        lastImportedSourceId = parsed.manifest.id;
         successCount++;
       } catch (e) {
         firstError ??= e.toString();
@@ -151,7 +153,10 @@ class _DownloadSourceScannerSheetState
 
     if (!mounted) return;
     setState(() => _importing = false);
-    Navigator.of(context).pop();
+    if (lastImportedSourceId != null) {
+      ref.read(activeSourceIdProvider.notifier).select(lastImportedSourceId);
+    }
+    Navigator.of(context).pop(lastImportedSourceId);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(

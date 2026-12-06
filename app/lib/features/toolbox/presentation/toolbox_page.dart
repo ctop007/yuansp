@@ -1,25 +1,26 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:ysp_engine/ysp_engine.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
+import '../../../app/theme/app_theme.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
+import '../../../shared/widgets/media_cover_image.dart';
 
 /// 离线任务过滤条件。
 enum _DownloadFilter {
   all('全部'),
-  active('进行中'),
+  active('下载中'),
   completed('已完成'),
-  failed('失败');
+  paused('已暂停');
 
   const _DownloadFilter(this.label);
   final String label;
 }
 
-/// 视频工具箱与离线缓存管理中心页面。
+/// 二级专注「下载管理」页面：统一亮暗主题设计，支持加密封面显示、批量启停及点击已缓存任务直入沉浸短视频播放。
 class ToolboxPage extends ConsumerStatefulWidget {
   const ToolboxPage({super.key});
 
@@ -56,526 +57,352 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage> {
     return '${val.toStringAsFixed(idx == 0 ? 0 : 1)} ${units[idx]}';
   }
 
-  /// 弹出直链与自定义 Header 输入起播表单。
-  Future<void> _openDirectUrlDialog() async {
-    final titleCtrl = TextEditingController(text: '网络直链播放');
-    final urlCtrl = TextEditingController();
-    final headerRows = <MapEntry<TextEditingController, TextEditingController>>[
-      MapEntry(
-        TextEditingController(text: 'Referer'),
-        TextEditingController(),
-      ),
-      MapEntry(
-        TextEditingController(text: 'User-Agent'),
-        TextEditingController(),
-      ),
-    ];
-    var format = StreamFormat.auto;
-    String? urlError;
+  void _playCompletedQueue(
+    List<DownloadTaskRecord> allTasks,
+    DownloadTaskRecord clickedTask,
+  ) {
+    final completed = allTasks
+        .where(
+          (t) =>
+              t.status == DownloadStatus.completed &&
+              t.localPath != null &&
+              t.localPath!.trim().isNotEmpty,
+        )
+        .toList();
+    if (completed.isEmpty) return;
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('直链与自定义 Header 起播'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: titleCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '展示标题（可选）',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: urlCtrl,
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      labelText: '媒体直链 URL',
-                      hintText: 'https://example.com/live/stream.m3u8',
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                      errorText: urlError,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<StreamFormat>(
-                    initialValue: format,
-                    decoration: const InputDecoration(
-                      labelText: '流格式提示',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    items: StreamFormat.values
-                        .map(
-                          (f) => DropdownMenuItem(
-                            value: f,
-                            child: Text(f.name.toUpperCase()),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => format = v);
-                    },
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      const Text(
-                        '自定义 HTTP 请求头',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: () {
-                          setDialogState(() {
-                            headerRows.add(
-                              MapEntry(
-                                TextEditingController(),
-                                TextEditingController(),
-                              ),
-                            );
-                          });
-                        },
-                        icon: const Icon(Icons.add_rounded, size: 16),
-                        label: const Text('新增行'),
-                      ),
-                    ],
-                  ),
-                  ...List.generate(headerRows.length, (i) {
-                    final pair = headerRows[i];
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: TextField(
-                              controller: pair.key,
-                              decoration: const InputDecoration(
-                                hintText: 'Header 键',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            flex: 3,
-                            child: TextField(
-                              controller: pair.value,
-                              decoration: const InputDecoration(
-                                hintText: 'Header 值',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () {
-                              setDialogState(() {
-                                final removed = headerRows.removeAt(i);
-                                removed.key.dispose();
-                                removed.value.dispose();
-                              });
-                            },
-                            icon: const Icon(Icons.close_rounded, size: 18),
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton.icon(
-              onPressed: () {
-                final url = urlCtrl.text.trim();
-                if (url.isEmpty) {
-                  setDialogState(() => urlError = '请输入有效流媒体地址');
-                  return;
-                }
-                final headers = <String, String>{};
-                for (final row in headerRows) {
-                  final k = row.key.text.trim();
-                  final v = row.value.text.trim();
-                  if (k.isNotEmpty && v.isNotEmpty) {
-                    headers[k] = v;
-                  }
-                }
-                final title = titleCtrl.text.trim().isEmpty
-                    ? '直链播放'
-                    : titleCtrl.text.trim();
-                Navigator.of(ctx).pop();
-                context.push(
-                  AppRoutePaths.directPlay,
-                  extra: DirectPlayRouteArgs(
-                    title: title,
-                    subtitle: format.name.toUpperCase(),
-                    stream: PlayableStream(
-                      url: url,
-                      format: format,
-                      headers: headers,
-                    ),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('立即播放'),
-            ),
-          ],
+    final initialIndex = completed.indexWhere(
+      (t) => t.taskId == clickedTask.taskId,
+    );
+    final items = completed.map((t) {
+      final localPath = t.localPath!.trim();
+      final isHls = localPath.toLowerCase().endsWith('.m3u8') ||
+          localPath.toLowerCase().endsWith('.m3u');
+      final titleText = t.episodeTitle.trim().isNotEmpty &&
+              t.episodeTitle.trim() != '正片'
+          ? '${t.title} · ${t.episodeTitle}'
+          : t.title;
+      return MediaItem(
+        id: t.videoId,
+        sourceId: t.sourceId,
+        title: titleText,
+        cover: MediaCoverImage.decodeFlexible(t.coverUrl),
+        playStream: PlayableStream(
+          url: localPath,
+          format: isHls ? StreamFormat.hls : StreamFormat.auto,
         ),
+        isShortVideo: true,
+      );
+    }).toList();
+
+    context.push(
+      AppRoutePaths.shortFeed,
+      extra: ShortFeedRouteArgs(
+        items: items,
+        initialIndex: initialIndex >= 0 ? initialIndex : 0,
+        isLocalFeed: true,
       ),
     );
+  }
 
-    titleCtrl.dispose();
-    urlCtrl.dispose();
-    for (final row in headerRows) {
-      row.key.dispose();
-      row.value.dispose();
+  Future<void> _confirmDeleteTask(
+    OfflineDownloadService downloader,
+    DownloadTaskRecord task,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('移除下载任务'),
+        content: Text('确定删除「${task.title}」并清理已缓存在本地的视频分片文件吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await downloader.delete(task.taskId, deleteFiles: true);
+      await _refreshStorageUsage();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
     final downloader = ref.watch(downloadServiceProvider);
-    final width = MediaQuery.sizeOf(context).width;
-    final gridColumns = width >= 960 ? 4 : (width >= 600 ? 3 : 2);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('视频工具箱'),
+        title: const Text('下载管理'),
         actions: [
-          IconButton(
-            tooltip: '刷新存储统计',
-            onPressed: _refreshStorageUsage,
-            icon: const Icon(Icons.refresh_rounded),
+          StreamBuilder<List<DownloadTaskRecord>>(
+            stream: downloader.tasksStream,
+            initialData: downloader.currentTasks,
+            builder: (context, snapshot) {
+              final tasks = snapshot.data ?? const <DownloadTaskRecord>[];
+              if (tasks.isEmpty) return const SizedBox.shrink();
+              final hasPausedOrFailed = tasks.any(
+                (t) =>
+                    t.status == DownloadStatus.paused ||
+                    t.status == DownloadStatus.failed,
+              );
+              final hasActive = tasks.any(
+                (t) =>
+                    t.status == DownloadStatus.downloading ||
+                    t.status == DownloadStatus.queued,
+              );
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (hasPausedOrFailed)
+                    IconButton(
+                      tooltip: '全部开始',
+                      onPressed: () async {
+                        await downloader.resumeAll();
+                        await _refreshStorageUsage();
+                      },
+                      icon: const Icon(Icons.play_arrow_rounded),
+                    ),
+                  if (hasActive)
+                    IconButton(
+                      tooltip: '全部暂停',
+                      onPressed: () async {
+                        await downloader.pauseAll();
+                        await _refreshStorageUsage();
+                      },
+                      icon: const Icon(Icons.pause_rounded),
+                    ),
+                  const SizedBox(width: 4),
+                ],
+              );
+            },
           ),
         ],
       ),
       body: StreamBuilder<List<DownloadTaskRecord>>(
         stream: downloader.tasksStream,
         initialData: downloader.currentTasks,
-        builder: (context, snap) {
-          final allTasks = snap.data ?? const [];
-          final filteredTasks = allTasks.where((t) {
+        builder: (context, snapshot) {
+          final allTasks = snapshot.data ?? const <DownloadTaskRecord>[];
+          final filtered = allTasks.where((t) {
             return switch (_filter) {
               _DownloadFilter.all => true,
               _DownloadFilter.active =>
                 t.status == DownloadStatus.downloading ||
-                    t.status == DownloadStatus.queued ||
-                    t.status == DownloadStatus.paused,
+                    t.status == DownloadStatus.queued,
               _DownloadFilter.completed =>
                 t.status == DownloadStatus.completed,
-              _DownloadFilter.failed => t.status == DownloadStatus.failed,
+              _DownloadFilter.paused =>
+                t.status == DownloadStatus.paused ||
+                    t.status == DownloadStatus.failed,
             };
           }).toList();
 
-          final totalBytes = _usageInfo?.usedBytes ??
-              allTasks.fold<int>(0, (sum, t) => sum + t.downloadedBytes);
-          final completedCount = _usageInfo?.completedCount ??
-              allTasks
-                  .where((t) => t.status == DownloadStatus.completed)
-                  .length;
+          final activeCount = allTasks
+              .where(
+                (t) =>
+                    t.status == DownloadStatus.downloading ||
+                    t.status == DownloadStatus.queued,
+              )
+              .length;
+          final completedCount = allTasks
+              .where((t) => t.status == DownloadStatus.completed)
+              .length;
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-            children: [
-              // 1. 实用工具快捷网格
-              Text(
-                '实用工具',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
+          return CustomScrollView(
+            slivers: [
+              // 存储概览轻卡
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: colors.cardBorder, width: 0.75),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: colors.mutedSurface,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.folder_zip_outlined,
+                            size: 20,
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '共 ${allTasks.length} 个任务 · 已占用 ${_formatBytes(_usageInfo?.usedBytes ?? 0)}',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '$activeCount 个正在缓存 · $completedCount 个已缓存可离线观看',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.subtleText,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 10),
-              GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: gridColumns,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: width >= 600 ? 1.6 : 1.45,
-                children: [
-                  _ToolEntryCard(
-                    icon: Icons.link_rounded,
-                    color: Colors.indigo,
-                    title: '直链极速播',
-                    subtitle: '支持自定义 Header / M3U8',
-                    onTap: _openDirectUrlDialog,
-                  ),
-                  _ToolEntryCard(
-                    icon: Icons.video_library_rounded,
-                    color: Colors.teal,
-                    title: '本地视频',
-                    subtitle: '返回本地视频主屏浏览',
-                    onTap: () => context.go(AppRoutePaths.home),
-                  ),
-                  _ToolEntryCard(
-                    icon: Icons.terminal_rounded,
-                    color: Colors.blueGrey,
-                    title: '源调试日志台',
-                    subtitle: '实时排错输出与日志导出',
-                    onTap: () => context.push(AppRoutePaths.sourceLogs),
-                  ),
-                ],
-              ),
 
-              const SizedBox(height: 22),
-
-              // 2. 离线缓存统计与批量控制面板
-              Row(
-                children: [
-                  Text(
-                    '离线缓存管理',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
+              // 状态筛选胶囊条
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 44,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 4,
                     ),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _DownloadFilter.values.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final f = _DownloadFilter.values[idx];
+                      final selected = _filter == f;
+                      return GestureDetector(
+                        onTap: () => setState(() => _filter = f),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? theme.colorScheme.primary
+                                : colors.mutedSurface,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            f.label,
+                            style: TextStyle(
+                              color: selected
+                                  ? theme.colorScheme.onPrimary
+                                  : colors.subtleText,
+                              fontSize: 12.5,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                  const Spacer(),
-                  if (allTasks.isNotEmpty) ...[
-                    TextButton.icon(
-                      onPressed: () async {
-                        await downloader.resumeAll();
-                        _refreshStorageUsage();
-                      },
-                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                      label: const Text('全部开始'),
-                    ),
-                    TextButton.icon(
-                      onPressed: () async {
-                        await downloader.pauseAll();
-                        _refreshStorageUsage();
-                      },
-                      icon: const Icon(Icons.pause_rounded, size: 18),
-                      label: const Text('全部暂停'),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 8),
-
-              // 存储占用统计卡片
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      theme.colorScheme.primaryContainer.withValues(alpha: 0.75),
-                      theme.colorScheme.secondaryContainer
-                          .withValues(alpha: 0.55),
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(18),
                 ),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 22,
-                      backgroundColor: theme.colorScheme.primary,
-                      child: Icon(
-                        Icons.sd_storage_rounded,
-                        color: theme.colorScheme.onPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
+              ),
+
+              if (filtered.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
+                          Container(
+                            width: 64,
+                            height: 64,
+                            decoration: BoxDecoration(
+                              color: colors.mutedSurface,
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Icon(
+                              Icons.download_for_offline_outlined,
+                              size: 30,
+                              color: colors.subtleText,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
                           Text(
-                            '已使用缓存空间：${_formatBytes(totalBytes)}',
-                            style: theme.textTheme.titleSmall?.copyWith(
+                            allTasks.isEmpty ? '暂无离线下载任务' : '当前筛选下没有任务',
+                            style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 6),
                           Text(
-                            '共 ${allTasks.length} 个缓存任务 · 已完成 $completedCount 个',
+                            allTasks.isEmpty
+                                ? '在视频播放页点击右下角菜单中的「下载视频」即可高速离线缓存。'
+                                : '切换上方状态胶囊可查看全部下载任务。',
+                            textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              color: colors.subtleText,
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 12),
-
-              // 任务状态过滤胶囊
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: _DownloadFilter.values.map((f) {
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(f.label),
-                        selected: _filter == f,
-                        onSelected: (_) => setState(() => _filter = f),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              if (filteredTasks.isEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(vertical: 36),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest
-                        .withValues(alpha: 0.25),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.cloud_download_outlined,
-                        size: 44,
-                        color: theme.colorScheme.onSurfaceVariant
-                            .withValues(alpha: 0.45),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        allTasks.isEmpty
-                            ? '暂无离线缓存任务\n可在视频详情页或短视频页点击「缓存」按钮添加'
-                            : '当前筛选分类下暂无缓存任务',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
                   ),
                 )
               else
-                ListView.separated(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: filteredTasks.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (ctx, idx) {
-                    final task = filteredTasks[idx];
-                    return _DownloadTaskCard(
-                      task: task,
-                      formatBytes: _formatBytes,
-                      onOpenPlay: task.status == DownloadStatus.completed
-                          ? () {
-                              context.push(
-                                AppRoutePaths.directPlay,
-                                extra: DirectPlayRouteArgs(
-                                  title: task.episodeTitle.isNotEmpty
-                                      ? '${task.title} - ${task.episodeTitle}'
-                                      : task.title,
-                                  subtitle: '离线本地缓存播放',
-                                  stream: PlayableStream(
-                                    url: task.localPath ?? task.sourceUrl,
-                                  ),
-                                ),
-                              );
-                            }
-                          : null,
-                      onPause: () => downloader.pause(task.taskId),
-                      onResume: () => downloader.resume(task.taskId),
-                      onRetry: () => downloader.retry(task.taskId),
-                      onDelete: () async {
-                        await downloader.delete(task.taskId, deleteFiles: true);
-                        _refreshStorageUsage();
-                      },
-                    );
-                  },
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                  sliver: SliverList.separated(
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (ctx, i) {
+                      final task = filtered[i];
+                      return _DownloadTaskCard(
+                        task: task,
+                        formatBytes: _formatBytes,
+                        onPause: () async {
+                          await downloader.pause(task.taskId);
+                          await _refreshStorageUsage();
+                        },
+                        onResume: () async {
+                          await downloader.resume(task.taskId);
+                          await _refreshStorageUsage();
+                        },
+                        onRetry: () async {
+                          await downloader.retry(task.taskId);
+                          await _refreshStorageUsage();
+                        },
+                        onDelete: () => _confirmDeleteTask(downloader, task),
+                        onOpenPlay: task.status == DownloadStatus.completed &&
+                                task.localPath != null &&
+                                task.localPath!.trim().isNotEmpty
+                            ? () => _playCompletedQueue(allTasks, task)
+                            : null,
+                      );
+                    },
+                  ),
                 ),
             ],
           );
         },
-      ),
-    );
-  }
-}
-
-class _ToolEntryCard extends StatelessWidget {
-  const _ToolEntryCard({
-    required this.icon,
-    required this.color,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
-      elevation: 0,
-      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: color, size: 22),
-              ),
-              const Spacer(),
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -603,50 +430,42 @@ class _DownloadTaskCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = context.appColors;
     final pct = (task.progress.clamp(0.0, 1.0) * 100).toStringAsFixed(0);
+
     final (statusLabel, statusColor) = switch (task.status) {
-      DownloadStatus.queued => ('排队中', Colors.blueGrey),
+      DownloadStatus.queued => ('排队中', colors.subtleText),
       DownloadStatus.downloading => ('下载中', theme.colorScheme.primary),
       DownloadStatus.paused => ('已暂停', Colors.orange),
-      DownloadStatus.completed => ('已完成', Colors.green),
-      DownloadStatus.failed => ('下载失败', Colors.red),
+      DownloadStatus.completed => ('已缓存', const Color(0xFF22C55E)),
+      DownloadStatus.failed => ('下载失败', colors.accentRed),
     };
 
     final segText = task.totalSegments > 0
-        ? '${task.completedSegments}/${task.totalSegments} 片'
+        ? '${task.completedSegments}/${task.totalSegments} 分片'
         : formatBytes(task.downloadedBytes);
+    final coverResource = MediaCoverImage.decodeFlexible(task.coverUrl);
 
-    return Card(
-      elevation: 0,
-      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    return Material(
+      color: theme.colorScheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.cardBorder, width: 0.75),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
         onTap: onOpenPlay,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: SizedBox(
-                  width: 56,
-                  height: 74,
-                  child: (task.coverUrl != null &&
-                          task.coverUrl!.startsWith('http'))
-                      ? CachedNetworkImage(
-                          imageUrl: task.coverUrl!,
-                          fit: BoxFit.cover,
-                          errorWidget: (_, _, _) => Container(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            child: const Icon(Icons.movie_outlined),
-                          ),
-                        )
-                      : Container(
-                          color: theme.colorScheme.surfaceContainerHighest,
-                          child: const Icon(Icons.movie_outlined),
-                        ),
-                ),
+              MediaCoverImage(
+                resource: coverResource,
+                url: coverResource == null ? task.coverUrl : null,
+                width: 60,
+                height: 80,
+                fit: BoxFit.cover,
+                borderRadius: BorderRadius.circular(12),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -657,9 +476,7 @@ class _DownloadTaskCard extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            task.episodeTitle.isNotEmpty
-                                ? '${task.title} · ${task.episodeTitle}'
-                                : task.title,
+                            task.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall?.copyWith(
@@ -667,15 +484,15 @@ class _DownloadTaskCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
+                            horizontal: 7,
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
                             color: statusColor.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(6),
+                            borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
                             statusLabel,
@@ -688,42 +505,66 @@ class _DownloadTaskCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: task.progress.clamp(0.0, 1.0),
-                        minHeight: 5,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Row(
-                      children: [
-                        Text(
-                          '$pct% · $segText',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                    if (task.episodeTitle.trim().isNotEmpty &&
+                        task.episodeTitle.trim() != '正片') ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        task.episodeTitle.trim(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.subtleText,
+                          fontSize: 12,
                         ),
-                        if (task.totalBytes > 0)
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    if (task.status == DownloadStatus.completed)
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.offline_pin_rounded,
+                            size: 14,
+                            color: Color(0xFF22C55E),
+                          ),
+                          const SizedBox(width: 5),
                           Text(
-                            ' / ${formatBytes(task.totalBytes)}',
+                            '已缓存${task.downloadedBytes > 0 ? " · ${formatBytes(task.downloadedBytes)}" : ""} · 点击直接播放',
                             style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              color: colors.subtleText,
                             ),
                           ),
-                      ],
-                    ),
+                        ],
+                      )
+                    else ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: task.progress.clamp(0.0, 1.0),
+                          minHeight: 5,
+                          backgroundColor: colors.mutedSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        '$pct% · $segText${task.totalBytes > 0 ? " / ${formatBytes(task.totalBytes)}" : ""}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.subtleText,
+                        ),
+                      ),
+                    ],
                     if (task.errorMessage != null &&
                         task.errorMessage!.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(top: 3),
+                        padding: const EdgeInsets.only(top: 4),
                         child: Text(
                           task.errorMessage!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: theme.colorScheme.error,
+                            color: colors.accentRed,
                             fontSize: 11,
                           ),
                         ),
@@ -753,17 +594,20 @@ class _DownloadTaskCard extends StatelessWidget {
                 )
               else
                 IconButton(
-                  tooltip: '离线播放',
+                  tooltip: '立即播放',
                   onPressed: onOpenPlay,
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.play_circle_filled_rounded,
-                    color: Colors.green,
+                    color: theme.colorScheme.primary,
                   ),
                 ),
               IconButton(
                 tooltip: '删除任务',
                 onPressed: onDelete,
-                icon: const Icon(Icons.delete_outline_rounded),
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  color: colors.subtleText,
+                ),
               ),
             ],
           ),

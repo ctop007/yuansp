@@ -33,6 +33,9 @@ abstract class LocalMediaProxyServer {
   /// 拼接本地静态文件的代理访问地址。
   String buildLocalFileUrl(String relativePath);
 
+  /// 将指定本地目录挂载到本地代理网关，返回挂载根地址（无尾部斜杠），供本地 HLS 清单播放使用。
+  String registerLocalDirectory(Directory directory);
+
   /// 为需要请求头或解密的远程流生成本地反向代理地址。
   String buildReverseProxyUrl(
     String targetUrl, {
@@ -105,6 +108,8 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
 
   final Map<String, _ProxyTokenEntry> _tokens = {};
   final Map<String, String> _signatureIndex = {};
+  final Map<String, Directory> _mountedDirs = {};
+  final Map<String, String> _mountedDirIndex = {};
 
   @override
   String get baseUrl => _port > 0 ? 'http://127.0.0.1:$_port' : '';
@@ -184,6 +189,22 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
     }
     final encoded = segments.map(Uri.encodeComponent).join('/');
     return '$baseUrl/files/$encoded';
+  }
+
+  @override
+  String registerLocalDirectory(Directory directory) {
+    if (_server == null || _port <= 0) {
+      return '';
+    }
+    final normPath = p.normalize(directory.absolute.path);
+    final existingToken = _mountedDirIndex[normPath];
+    if (existingToken != null && _mountedDirs.containsKey(existingToken)) {
+      return '$baseUrl/mount/$existingToken';
+    }
+    final token = _generateToken();
+    _mountedDirs[token] = Directory(normPath);
+    _mountedDirIndex[normPath] = token;
+    return '$baseUrl/mount/$token';
   }
 
   @override
@@ -267,6 +288,8 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
     await stop();
     _tokens.clear();
     _signatureIndex.clear();
+    _mountedDirs.clear();
+    _mountedDirIndex.clear();
     if (_ownsDio) {
       _dio.close(force: true);
     }
@@ -313,7 +336,16 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
 
     final rawPath = request.uri.path;
     if (rawPath.startsWith('/files/')) {
-      await _serveStaticFile(request, rawPath.substring('/files/'.length));
+      await _serveDirectoryFile(
+        request,
+        _rootDir,
+        rawPath.substring('/files/'.length),
+      );
+      return;
+    }
+
+    if (rawPath.startsWith('/mount/')) {
+      await _serveMountedFile(request, rawPath.substring('/mount/'.length));
       return;
     }
 
@@ -326,7 +358,29 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
     await response.close();
   }
 
-  Future<void> _serveStaticFile(HttpRequest request, String encodedRelPath) async {
+  Future<void> _serveMountedFile(HttpRequest request, String tail) async {
+    final slashIndex = tail.indexOf('/');
+    if (slashIndex <= 0) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+    final token = tail.substring(0, slashIndex).trim();
+    final mountedDir = _mountedDirs[token];
+    if (mountedDir == null) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+    final relPath = tail.substring(slashIndex + 1);
+    await _serveDirectoryFile(request, mountedDir, relPath);
+  }
+
+  Future<void> _serveDirectoryFile(
+    HttpRequest request,
+    Directory baseDir,
+    String encodedRelPath,
+  ) async {
     final response = request.response;
 
     // 检测原始请求路径中是否夹带潜在穿越片段（包括编码后的 %2e%2e 或反斜杠）
@@ -361,7 +415,10 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
       return;
     }
 
-    final file = _resolveSafeFileFromSegments(decodedSegments);
+    final file = _resolveSafeFileFromSegments(
+      decodedSegments,
+      baseDir: baseDir,
+    );
     if (file == null) {
       response.statusCode = HttpStatus.forbidden;
       await response.close();
@@ -374,9 +431,9 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
       return;
     }
 
-    // 校验符号链接解析后的真实路径也必须位于沙箱根目录之内
+    // 校验符号链接解析后的真实路径也必须位于指定沙箱目录之内
     try {
-      final canonicalRoot = await _rootDir.resolveSymbolicLinks();
+      final canonicalRoot = await baseDir.resolveSymbolicLinks();
       final canonicalFile = await file.resolveSymbolicLinks();
       if (!p.isWithin(canonicalRoot, canonicalFile)) {
         response.statusCode = HttpStatus.forbidden;
@@ -662,8 +719,11 @@ class LocalMediaProxyServerImpl extends LocalMediaProxyServer {
     return _resolveSafeFileFromSegments(segments);
   }
 
-  File? _resolveSafeFileFromSegments(List<String> segments) {
-    final rootNorm = p.normalize(_rootDir.absolute.path);
+  File? _resolveSafeFileFromSegments(
+    List<String> segments, {
+    Directory? baseDir,
+  }) {
+    final rootNorm = p.normalize((baseDir ?? _rootDir).absolute.path);
     final candidate = p.normalize(p.joinAll([rootNorm, ...segments]));
     if (!p.isWithin(rootNorm, candidate)) {
       return null;

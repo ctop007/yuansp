@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -58,14 +59,52 @@ class MediaCoverImage extends StatelessWidget {
   /// 默认占位图标。
   final IconData placeholderIcon;
 
+  /// 将结构化媒体资源编码为可持久化到文本列的字符串。
+  /// 若不包含请求头和解密配置，仅存纯 URL 以保持向后兼容与可读性。
+  static String? encodeResource(MediaResource? resource) {
+    if (resource == null) return null;
+    final trimmedUrl = resource.url.trim();
+    if (trimmedUrl.isEmpty) return null;
+    final hasHeaders = resource.headers.isNotEmpty;
+    final hasDecrypt = resource.decrypt?.isEnabled == true;
+    if (!hasHeaders && !hasDecrypt) {
+      return trimmedUrl;
+    }
+    return jsonEncode(resource.toJson());
+  }
+
+  /// 从文本字段灵活解码媒体资源对象。
+  /// 支持完整 JSON 字符串（含请求头与解密规则）、纯网络地址以及本地文件路径。
+  static MediaResource? decodeFlexible(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = MediaResource.fromJson(decoded);
+          if (parsed.url.trim().isNotEmpty) {
+            return parsed;
+          }
+        }
+      } catch (_) {
+        return null;
+      }
+      return null;
+    }
+    return MediaResource(url: trimmed);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final resolvedUrl = (resource?.url.trim().isNotEmpty ?? false)
-        ? resource!.url.trim()
+    final effectiveResource = resource ?? decodeFlexible(url);
+    final resolvedUrl = (effectiveResource?.url.trim().isNotEmpty ?? false)
+        ? effectiveResource!.url.trim()
         : (url?.trim() ?? '');
 
     final mergedHeaders = <String, String>{
-      ...?resource?.headers,
+      ...?effectiveResource?.headers,
       ...?headers,
     };
 
@@ -85,12 +124,12 @@ class MediaCoverImage extends StatelessWidget {
             errorWidget ?? _DefaultImagePlaceholder(icon: placeholderIcon),
       );
     } else if (_isNetworkUrl(resolvedUrl)) {
-      if (resource?.decrypt?.isEnabled == true) {
+      if (effectiveResource?.decrypt?.isEnabled == true) {
         content = YspNetworkImage(
           resource: MediaResource(
             url: resolvedUrl,
             headers: mergedHeaders,
-            decrypt: resource?.decrypt,
+            decrypt: effectiveResource?.decrypt,
           ),
           width: width,
           height: height,

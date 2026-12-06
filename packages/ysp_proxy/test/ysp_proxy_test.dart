@@ -485,5 +485,60 @@ seg0.ts
       final checkFile = File('${tempRoot.path}/temp/expired.tmp');
       expect(await checkFile.exists(), isFalse);
     });
+
+    test('registerLocalDirectory 支持离线 HLS 目录挂载、Range 请求与穿越防护', () async {
+      final offlineDir = Directory('${tempRoot.path}/offline_hls')..createSync();
+      final m3u8File = File('${offlineDir.path}/index.m3u8');
+      await m3u8File.writeAsString(
+        '#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:5.0,\nseg_00000.ts\n#EXT-X-ENDLIST\n',
+      );
+      final tsBytes = Uint8List.fromList(List<int>.generate(64, (i) => i));
+      await File('${offlineDir.path}/seg_00000.ts').writeAsBytes(tsBytes);
+
+      final mountBase = proxy.registerLocalDirectory(offlineDir);
+      expect(mountBase, startsWith('${proxy.baseUrl}/mount/'));
+      // 同一目录重复挂载复用相同前缀
+      expect(proxy.registerLocalDirectory(offlineDir), equals(mountBase));
+
+      final client = Dio(BaseOptions(validateStatus: (_) => true));
+      final m3u8Res = await client.get<String>('$mountBase/index.m3u8');
+      expect(m3u8Res.statusCode, equals(200));
+      expect(m3u8Res.data, contains('seg_00000.ts'));
+      expect(
+        m3u8Res.headers.value(HttpHeaders.contentTypeHeader),
+        contains('mpegurl'),
+      );
+
+      final segRange = await client.get<List<int>>(
+        '$mountBase/seg_00000.ts',
+        options: Options(
+          headers: {'Range': 'bytes=10-19'},
+          responseType: ResponseType.bytes,
+        ),
+      );
+      expect(segRange.statusCode, equals(206));
+      expect(segRange.data, equals(tsBytes.sublist(10, 20)));
+
+      // 验证越界目录穿越被拒绝（不会泄露挂载目录之外的真实文件）
+      final outsideSecret = File('${tempRoot.path}/outside_secret.txt');
+      await outsideSecret.writeAsString('SECRET');
+      final escapeRes = await client.get<String>(
+        '$mountBase/%2e%2e/outside_secret.txt',
+      );
+      expect(escapeRes.statusCode, anyOf(equals(403), equals(404)));
+      expect(escapeRes.data, isNot(contains('SECRET')));
+
+      // 验证路径段中包含 .. 字样时返回 403
+      final dotDotRes = await client.get<String>(
+        '$mountBase/..secret/outside_secret.txt',
+      );
+      expect(dotDotRes.statusCode, equals(403));
+
+      // 验证不存在的挂载令牌返回 404
+      final missingRes = await client.get<String>(
+        '${proxy.baseUrl}/mount/nonexistent/index.m3u8',
+      );
+      expect(missingRes.statusCode, equals(404));
+    });
   });
 }

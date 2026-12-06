@@ -14,7 +14,7 @@ import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/settings/app_settings.dart';
 
-/// 极简“我的”空间：亮暗主题实时切换、历史/收藏/离线缓存统计及纯本地备份设置。
+/// 二级极简「设置」页：支持亮暗外观主题实时切换、播放偏好设置、直链播放、调试日志及纯本地备份恢复。
 class MinePage extends ConsumerStatefulWidget {
   const MinePage({super.key});
 
@@ -23,7 +23,7 @@ class MinePage extends ConsumerStatefulWidget {
 }
 
 class _MinePageState extends ConsumerState<MinePage> {
-  String _versionLabel = 'v2.0.0';
+  String _versionLabel = 'v3.0';
   bool _backingUp = false;
 
   @override
@@ -122,7 +122,7 @@ class _MinePageState extends ConsumerState<MinePage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '恢复完成：源 ${report.sourcesCount} 个，收藏 ${report.favoritesCount} 条',
+            '恢复完成：源 ${report.sourcesCount} 个，历史 ${report.historiesCount} 条',
           ),
         ),
       );
@@ -198,250 +198,203 @@ class _MinePageState extends ConsumerState<MinePage> {
     final colors = context.appColors;
     final settings =
         ref.watch(appSettingsProvider).value ?? const AppSettings();
-    final histories = ref.watch(watchHistoriesProvider).value ?? const [];
-    final favorites = ref.watch(favoritesProvider).value ?? const [];
-    final downloadCount = ref.watch(downloadServiceProvider).currentTasks.length;
 
     return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 96),
-          children: [
-            // 顶部极简标题
-            Text(
-              '我的',
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.6,
-              ),
+      appBar: AppBar(
+        title: const Text('设置'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 48),
+        children: [
+          // 亮暗外观三段切换卡
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: colors.cardBorder, width: 0.75),
             ),
-            const SizedBox(height: 16),
-
-            // 亮暗外观三段切换卡
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerLowest,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: colors.cardBorder, width: 0.75),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.contrast_rounded, size: 18),
+                    const SizedBox(width: 8),
+                    Text(
+                      '外观主题',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      AppTheme.themeModeLabel(settings.themeMode),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.subtleText,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: colors.mutedSurface,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
                     children: [
-                      const Icon(Icons.contrast_rounded, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        '外观主题',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
+                      _ThemeSegmentOption(
+                        label: '跟随系统',
+                        icon: Icons.brightness_auto_rounded,
+                        selected: settings.themeMode == ThemeMode.system,
+                        onTap: () => _update(
+                          (s) => s.copyWith(themeMode: ThemeMode.system),
                         ),
                       ),
-                      const Spacer(),
-                      Text(
-                        AppTheme.themeModeLabel(settings.themeMode),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.subtleText,
+                      _ThemeSegmentOption(
+                        label: '浅色',
+                        icon: Icons.light_mode_rounded,
+                        selected: settings.themeMode == ThemeMode.light,
+                        onTap: () => _update(
+                          (s) => s.copyWith(themeMode: ThemeMode.light),
+                        ),
+                      ),
+                      _ThemeSegmentOption(
+                        label: '深色',
+                        icon: Icons.dark_mode_rounded,
+                        selected: settings.themeMode == ThemeMode.dark,
+                        onTap: () => _update(
+                          (s) => s.copyWith(themeMode: ThemeMode.dark),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: colors.mutedSurface,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      children: [
-                        _ThemeSegmentOption(
-                          label: '跟随系统',
-                          icon: Icons.brightness_auto_rounded,
-                          selected: settings.themeMode == ThemeMode.system,
-                          onTap: () => _update(
-                            (s) => s.copyWith(themeMode: ThemeMode.system),
-                          ),
-                        ),
-                        _ThemeSegmentOption(
-                          label: '浅色',
-                          icon: Icons.light_mode_rounded,
-                          selected: settings.themeMode == ThemeMode.light,
-                          onTap: () => _update(
-                            (s) => s.copyWith(themeMode: ThemeMode.light),
-                          ),
-                        ),
-                        _ThemeSegmentOption(
-                          label: '深色',
-                          icon: Icons.dark_mode_rounded,
-                          selected: settings.themeMode == ThemeMode.dark,
-                          onTap: () => _update(
-                            (s) => s.copyWith(themeMode: ThemeMode.dark),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 14),
-
-            // 观看历史 / 我的收藏 / 离线缓存 三宫格统计入口
-            Row(
-              children: [
-                Expanded(
-                  child: _StatEntryCard(
-                    icon: Icons.history_rounded,
-                    label: '观看历史',
-                    count: histories.length,
-                    onTap: () => context.push('${AppRoutePaths.library}?tab=1'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _StatEntryCard(
-                    icon: Icons.favorite_border_rounded,
-                    label: '我的收藏',
-                    count: favorites.length,
-                    onTap: () => context.push('${AppRoutePaths.library}?tab=0'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _StatEntryCard(
-                    icon: Icons.download_done_rounded,
-                    label: '离线缓存',
-                    count: downloadCount,
-                    onTap: () => context.push(AppRoutePaths.downloads),
-                  ),
                 ),
               ],
             ),
+          ),
 
-            const SizedBox(height: 22),
+          const SizedBox(height: 20),
 
-            // 播放与手势体验分组
-            const _SectionLabel(label: '播放体验'),
-            const SizedBox(height: 8),
-            _GroupedCard(
-              children: [
-                SwitchListTile.adaptive(
-                  title: const Text('短视频默认铺满画面'),
-                  subtitle: const Text('开启后自动裁切黑边以全屏铺满播放'),
-                  value: settings.preferShortCoverFit,
-                  onChanged: (v) => _update(
-                    (s) => s.copyWith(preferShortCoverFit: v),
-                  ),
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                SwitchListTile.adaptive(
-                  title: const Text('多集短剧播完自动连播下一集'),
-                  value: settings.autoPlayNext,
-                  onChanged: (v) => _update(
-                    (s) => s.copyWith(autoPlayNext: v),
-                  ),
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  title: const Text(
-                    '长按快进倍速',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: SegmentedButton<double>(
-                    showSelectedIcon: false,
-                    style: SegmentedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                    segments: const [
-                      ButtonSegment(value: 1.5, label: Text('1.5x')),
-                      ButtonSegment(value: 2.0, label: Text('2.0x')),
-                      ButtonSegment(value: 3.0, label: Text('3.0x')),
-                    ],
-                    selected: {
-                      [1.5, 2.0, 3.0].contains(settings.longPressSpeed)
-                          ? settings.longPressSpeed
-                          : 2.0,
-                    },
-                    onSelectionChanged: (val) => _update(
-                      (s) => s.copyWith(longPressSpeed: val.first),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 20),
-
-            // 本地工具与数据备份
-            const _SectionLabel(label: '工具与数据'),
-            const SizedBox(height: 8),
-            _GroupedCard(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.link_rounded),
-                  title: const Text('流媒体直链播放'),
-                  subtitle: const Text('临时打开一条 MP4 / M3U8 地址'),
-                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-                  onTap: _openDirectUrlDialog,
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.terminal_rounded),
-                  title: const Text('源运行调试日志'),
-                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-                  onTap: () => context.push(AppRoutePaths.sourceLogs),
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.upload_file_outlined),
-                  title: const Text('导出本地备份'),
-                  subtitle: const Text('生成 .ysp-backup.json 备份文件'),
-                  trailing: _backingUp
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.chevron_right_rounded, size: 20),
-                  onTap: _backingUp ? null : () => _exportBackup(settings),
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.restore_rounded),
-                  title: const Text('从本地备份文件恢复'),
-                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-                  onTap: _importBackup,
-                ),
-                const Divider(height: 1, indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.cleaning_services_outlined),
-                  title: const Text('清理图片与本地代理缓存'),
-                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-                  onTap: _clearCaches,
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 20),
-
-            // 极简关于卡
-            Center(
-              child: Text(
-                '猿视频 YuanSP $_versionLabel · 纯本地视频播放器与离线自选源框架',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.subtleText,
-                  fontSize: 11.5,
+          // 播放与手势体验分组
+          const _SectionLabel(label: '播放体验'),
+          const SizedBox(height: 8),
+          _GroupedCard(
+            children: [
+              SwitchListTile.adaptive(
+                title: const Text('短视频默认铺满画面'),
+                subtitle: const Text('开启后自动裁切黑边以全屏铺满播放'),
+                value: settings.preferShortCoverFit,
+                onChanged: (v) => _update(
+                  (s) => s.copyWith(preferShortCoverFit: v),
                 ),
               ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              SwitchListTile.adaptive(
+                title: const Text('多集短剧播完自动连播下一集'),
+                value: settings.autoPlayNext,
+                onChanged: (v) => _update(
+                  (s) => s.copyWith(autoPlayNext: v),
+                ),
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                title: const Text(
+                  '长按快进倍速',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: SegmentedButton<double>(
+                  showSelectedIcon: false,
+                  style: SegmentedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  segments: const [
+                    ButtonSegment(value: 1.5, label: Text('1.5x')),
+                    ButtonSegment(value: 2.0, label: Text('2.0x')),
+                    ButtonSegment(value: 3.0, label: Text('3.0x')),
+                  ],
+                  selected: {
+                    [1.5, 2.0, 3.0].contains(settings.longPressSpeed)
+                        ? settings.longPressSpeed
+                        : 2.0,
+                  },
+                  onSelectionChanged: (val) => _update(
+                    (s) => s.copyWith(longPressSpeed: val.first),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // 本地工具与数据备份
+          const _SectionLabel(label: '工具与数据'),
+          const SizedBox(height: 8),
+          _GroupedCard(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.link_rounded),
+                title: const Text('流媒体直链播放'),
+                subtitle: const Text('临时打开一条 MP4 / M3U8 地址'),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: _openDirectUrlDialog,
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.terminal_rounded),
+                title: const Text('源运行调试日志'),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: () => context.push(AppRoutePaths.sourceLogs),
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.upload_file_outlined),
+                title: const Text('导出本地备份'),
+                subtitle: const Text('生成 .ysp-backup.json 备份文件'),
+                trailing: _backingUp
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: _backingUp ? null : () => _exportBackup(settings),
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.restore_rounded),
+                title: const Text('从本地备份文件恢复'),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: _importBackup,
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: const Text('清理图片与本地代理缓存'),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: _clearCaches,
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 22),
+
+          // 极简关于信息
+          Center(
+            child: Text(
+              '猿视频 YuanSP $_versionLabel · 纯本地视频播放器与离线自选源框架',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.subtleText,
+                fontSize: 11.5,
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -509,64 +462,6 @@ class _ThemeSegmentOption extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _StatEntryCard extends StatelessWidget {
-  const _StatEntryCard({
-    required this.icon,
-    required this.label,
-    required this.count,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final int count;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = context.appColors;
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLowest,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: colors.cardBorder, width: 0.75),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 18, color: theme.colorScheme.onSurface),
-                const Spacer(),
-                Text(
-                  '$count',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              label,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.subtleText,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
         ),
       ),
     );

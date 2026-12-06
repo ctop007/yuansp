@@ -14,6 +14,7 @@ import '../../../core/database/app_database.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/settings/app_settings.dart';
+import '../../../shared/widgets/media_cover_image.dart';
 import '../widgets/dlna_cast_sheet.dart';
 import '../widgets/player_cover_image.dart';
 import '../widgets/ysp_player_surface.dart';
@@ -285,7 +286,7 @@ class _VideoDetailPlayerPageState extends ConsumerState<VideoDetailPlayerPage> {
           sourceId: drift.Value(widget.args.source.id),
           videoId: drift.Value(_videoId),
           title: drift.Value(_videoTitle),
-          coverUrl: drift.Value(cover?.url),
+          coverUrl: drift.Value(MediaCoverImage.encodeResource(cover)),
           episodeId: drift.Value(ep?.id ?? ''),
           episodeTitle: drift.Value(ep?.title ?? ''),
           routeIndex: drift.Value(_selectedRouteIndex),
@@ -320,7 +321,7 @@ class _VideoDetailPlayerPageState extends ConsumerState<VideoDetailPlayerPage> {
         sourceId: drift.Value(widget.args.source.id),
         videoId: drift.Value(_videoId),
         title: drift.Value(_videoTitle),
-        coverUrl: drift.Value(cover?.url),
+        coverUrl: drift.Value(MediaCoverImage.encodeResource(cover)),
         subtitle: drift.Value(_detail?.remarks ?? widget.args.item?.subtitle),
         score: drift.Value(_detail?.score ?? widget.args.item?.score),
         isShortVideo: const drift.Value(false),
@@ -556,9 +557,9 @@ class _VideoDetailPlayerPageState extends ConsumerState<VideoDetailPlayerPage> {
                               setModalState(() => submitting = true);
                               final execService =
                                   ref.read(sourceExecutionServiceProvider);
-                              final coverUrl = (_detail?.cover ??
-                                      widget.args.item?.cover)
-                                  ?.url;
+                              final coverUrl = MediaCoverImage.encodeResource(
+                                _detail?.cover ?? widget.args.item?.cover,
+                              );
                               var count = 0;
                               final sorted = selectedIndices.toList()..sort();
                               for (final idx in sorted) {

@@ -168,6 +168,9 @@ class _SourceImportPreviewPageState
 
     if (!mounted) return;
     setState(() => _saving = false);
+    if (!widget.args.isExistingSource) {
+      ref.read(activeSourceIdProvider.notifier).select(_currentManifest.id);
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('已导入解析源：${_currentManifest.name}')),
     );

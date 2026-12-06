@@ -8,21 +8,19 @@ import 'package:go_router/go_router.dart';
 import 'package:ysp_engine/ysp_engine.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
-import '../../../app/theme/app_theme.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/settings/app_settings.dart';
+import '../../../shared/widgets/media_cover_image.dart';
 import '../widgets/dlna_cast_sheet.dart';
 import '../widgets/player_cover_image.dart';
 import '../widgets/player_settings_sheet.dart';
 import '../widgets/ysp_player_surface.dart';
 
-/// 抖音式全屏竖滑短视频沉浸播放页。
-///
-/// 同时承接“本地设备视频连刷”与“解析源短视频/多集短剧连刷”：
-/// - 多集短剧进入时自动拉取选集列表，右侧栏原生弹出毛玻璃选集抽屉，播完无缝连播下一集；
-/// - 支持双击红心收藏动画、长按倍速快进、画面自适应/铺满切换、离线缓存与 DLNA 投屏。
+/// 极简全屏竖滑短视频沉浸播放页：
+/// 去掉右侧拥挤交互柱与全部收藏逻辑，核心交互统一收纳于右下角磨砂菜单，
+/// 同时完整支持本地设备视频连刷、解析源短视频与多集短剧连播、离线下载及 DLNA 投屏。
 class ShortFeedPlayerPage extends ConsumerStatefulWidget {
   const ShortFeedPlayerPage({super.key, required this.args});
 
@@ -61,9 +59,6 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
   bool _isDraggingProgress = false;
   double _draggingProgressMs = 0.0;
 
-  // 双击屏幕红心点赞浮层动画标志
-  bool _showDoubleTapHeart = false;
-  Timer? _heartTimer;
   Timer? _historyFlushTimer;
 
   SourceManifest get _effectiveSource =>
@@ -110,7 +105,6 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
 
   @override
   void dispose() {
-    _heartTimer?.cancel();
     _historyFlushTimer?.cancel();
     _saveCurrentProgressSilently();
     _playerController.removeListener(_onPlayerTick);
@@ -343,7 +337,8 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
       videoId: item.id,
       episodeId: episodeId,
       preferOfflineCache: !_isLocal && settings.autoUseOfflineCache,
-      proxyServer: _isLocal ? null : proxy,
+      // 始终传入本地代理网关，确保离线缓存的本地 HLS 清单也能自动挂载起播
+      proxyServer: proxy,
       downloadService: _isLocal ? null : downloader,
     );
 
@@ -397,13 +392,16 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
       final durationMs = _playerController.duration.inMilliseconds > 0
           ? _playerController.duration.inMilliseconds
           : (item.durationSec ?? 0) * 1000;
+      final sourceId = item.sourceId.isNotEmpty
+          ? item.sourceId
+          : _effectiveSource.id;
       await _db.upsertWatchHistory(
         WatchHistoriesCompanion(
-          id: drift.Value('${_effectiveSource.id}::${item.id}'),
-          sourceId: drift.Value(_effectiveSource.id),
+          id: drift.Value('$sourceId::${item.id}'),
+          sourceId: drift.Value(sourceId),
           videoId: drift.Value(item.id),
           title: drift.Value(item.title),
-          coverUrl: drift.Value(item.cover?.url),
+          coverUrl: drift.Value(MediaCoverImage.encodeResource(item.cover)),
           episodeId: drift.Value(episodeId),
           episodeTitle: drift.Value(episodeTitle),
           routeIndex: const drift.Value(0),
@@ -438,45 +436,6 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     );
   }
 
-  Future<void> _handleDoubleTapFavorite(MediaItem item) async {
-    _heartTimer?.cancel();
-    setState(() => _showDoubleTapHeart = true);
-    _heartTimer = Timer(const Duration(milliseconds: 650), () {
-      if (mounted) setState(() => _showDoubleTapHeart = false);
-    });
-    final alreadyFav =
-        await _db.watchIsFavorite(_effectiveSource.id, item.id).first;
-    if (!alreadyFav) {
-      await _toggleFavorite(item, silent: true);
-    }
-  }
-
-  Future<void> _toggleFavorite(MediaItem item, {bool silent = false}) async {
-    final added = await _db.toggleFavorite(
-      FavoritesCompanion(
-        id: drift.Value('${_effectiveSource.id}::${item.id}'),
-        sourceId: drift.Value(_effectiveSource.id),
-        videoId: drift.Value(item.id),
-        title: drift.Value(item.title),
-        coverUrl: drift.Value(item.cover?.url),
-        subtitle: drift.Value(item.creatorName ?? item.subtitle),
-        score: drift.Value(item.score),
-        isShortVideo: const drift.Value(true),
-        pinned: const drift.Value(false),
-        extraJson: drift.Value(jsonEncode(item.toJson())),
-        createdAt: drift.Value(DateTime.now()),
-      ),
-    );
-    if (!mounted || silent) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 86),
-        content: Text(added ? '已添加到收藏' : '已取消收藏'),
-      ),
-    );
-  }
-
   Future<void> _triggerDownload(MediaItem item) async {
     if (_isLocal) return;
     final downloader = ref.read(downloadServiceProvider);
@@ -484,7 +443,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     if (stream == null || stream.url.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('未获取到可缓存的流地址')),
+          const SnackBar(content: Text('未获取到可下载的流地址')),
         );
       }
       return;
@@ -496,28 +455,15 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
         episodeId: epId,
         title: item.title,
         episodeTitle: epTitle,
-        coverUrl: item.cover?.url,
+        coverUrl: MediaCoverImage.encodeResource(item.cover),
         stream: stream,
       ),
     );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已加入离线缓存：${item.title}')),
+        SnackBar(content: Text('已添加到下载队列：${item.title}')),
       );
     }
-  }
-
-  void _cyclePlaybackSpeed() {
-    const speeds = [1.0, 1.5, 2.0, 0.75];
-    final current = _playerController.rate;
-    var nextIdx = 0;
-    for (var i = 0; i < speeds.length; i++) {
-      if ((speeds[i] - current).abs() < 0.05) {
-        nextIdx = (i + 1) % speeds.length;
-        break;
-      }
-    }
-    _playerController.setRate(speeds[nextIdx]);
   }
 
   void _toggleCoverFit() {
@@ -538,7 +484,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
           maxHeight: MediaQuery.sizeOf(context).height * 0.62,
         ),
         decoration: const BoxDecoration(
-          color: Color(0xF014151A),
+          color: Color(0xF5131419),
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
         child: SafeArea(
@@ -647,44 +593,398 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
 
   void _openShortSettings() {
     final proxy = ref.read(mediaProxyProvider);
+    showPlayerSettingsSheet(
+      context,
+      initial: PlayerSettingsData(
+        playbackSpeed: _playerController.rate,
+        aspectMode: _playerController.aspectMode,
+        skipIntroSec: _playerController.skipIntroSec,
+        skipOutroSec: _playerController.skipOutroSec,
+        loopPlay: _playerController.loopPlay,
+        autoPlayNext: _playerController.autoPlayNext,
+        sleepTimer: _playerController.sleepPreset,
+        sleepRemaining: _playerController.sleepRemaining,
+        danmakuEnabled: _playerController.danmakuEnabled,
+        danmakuOpacity: _playerController.danmakuOpacity,
+        danmakuFontSize: _playerController.danmakuFontSize,
+        danmakuAreaRatio: _playerController.danmakuAreaRatio,
+        hasDanmaku: _playerController.danmakuItems.isNotEmpty,
+        availableStreams: _playerController.availableStreams,
+        selectedStreamIndex: _playerController.selectedStreamIndex,
+        selectedSubtitleIndex: _playerController.selectedSubtitleIndex,
+      ),
+      onSpeedChanged: _playerController.setRate,
+      onAspectChanged: _playerController.setAspectMode,
+      onSkipTimesChanged: _playerController.setSkipTimes,
+      onLoopChanged: _playerController.setLoopPlay,
+      onAutoNextChanged: _playerController.setAutoPlayNext,
+      onSleepTimerChanged: _playerController.setSleepTimer,
+      onDanmakuChanged: ({enabled, opacity, fontSize, areaRatio}) {
+        _playerController.updateDanmakuConfig(
+          enabled: enabled,
+          opacity: opacity,
+          fontSize: fontSize,
+          areaRatio: areaRatio,
+        );
+      },
+      onStreamSelected: (idx) =>
+          _playerController.switchQuality(idx, proxyServer: proxy),
+      onSubtitleSelected: _playerController.selectSubtitle,
+    );
+  }
+
+  DownloadTaskRecord? _matchDownloadTask(
+    List<DownloadTaskRecord> tasks,
+    MediaItem item,
+  ) {
+    for (final t in tasks) {
+      if (t.sourceId == _effectiveSource.id && t.videoId == item.id) {
+        return t;
+      }
+    }
+    return null;
+  }
+
+  /// 点击右下角「⋯」弹出影院暗黑快捷操作台。
+  void _openCornerConsoleSheet(MediaItem item) {
+    final downloader = ref.read(downloadServiceProvider);
+    final eps = _episodesFor(item);
+    const speeds = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
     showModalBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => PlayerSettingsSheet(
-        initial: PlayerSettingsData(
-          playbackSpeed: _playerController.rate,
-          aspectMode: _playerController.aspectMode,
-          skipIntroSec: _playerController.skipIntroSec,
-          skipOutroSec: _playerController.skipOutroSec,
-          loopPlay: _playerController.loopPlay,
-          autoPlayNext: _playerController.autoPlayNext,
-          sleepTimer: _playerController.sleepPreset,
-          danmakuEnabled: _playerController.danmakuEnabled,
-          danmakuOpacity: _playerController.danmakuOpacity,
-          danmakuFontSize: _playerController.danmakuFontSize,
-          danmakuAreaRatio: _playerController.danmakuAreaRatio,
-          availableStreams: _playerController.availableStreams,
-          selectedStreamIndex: _playerController.selectedStreamIndex,
-          selectedSubtitleIndex: _playerController.selectedSubtitleIndex,
-        ),
-        onSpeedChanged: _playerController.setRate,
-        onAspectChanged: _playerController.setAspectMode,
-        onSkipTimesChanged: _playerController.setSkipTimes,
-        onLoopChanged: _playerController.setLoopPlay,
-        onAutoNextChanged: _playerController.setAutoPlayNext,
-        onSleepTimerChanged: _playerController.setSleepTimer,
-        onDanmakuChanged: ({enabled, opacity, fontSize, areaRatio}) {
-          _playerController.updateDanmakuConfig(
-            enabled: enabled,
-            opacity: opacity,
-            fontSize: fontSize,
-            areaRatio: areaRatio,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final isCoverMode =
+              _playerController.aspectMode == PlayerAspectMode.cover;
+          final currentSpeed = _playerController.rate;
+
+          return StreamBuilder<List<DownloadTaskRecord>>(
+            stream: downloader.tasksStream,
+            initialData: downloader.currentTasks,
+            builder: (ctx, snap) {
+              final tasks = snap.data ?? const <DownloadTaskRecord>[];
+              final matchedTask = _matchDownloadTask(tasks, item);
+              final activeDownloads = tasks
+                  .where(
+                    (t) =>
+                        t.status == DownloadStatus.downloading ||
+                        t.status == DownloadStatus.queued,
+                  )
+                  .length;
+
+              final (dlIcon, dlLabel) = switch (matchedTask?.status) {
+                null => (Icons.download_rounded, '下载视频'),
+                DownloadStatus.completed => (
+                  Icons.offline_pin_rounded,
+                  '已下载',
+                ),
+                DownloadStatus.failed => (
+                  Icons.refresh_rounded,
+                  '重试下载',
+                ),
+                DownloadStatus.paused => (
+                  Icons.play_arrow_rounded,
+                  '继续 ${(matchedTask!.progress * 100).round()}%',
+                ),
+                DownloadStatus.queued || DownloadStatus.downloading => (
+                  Icons.downloading_rounded,
+                  '缓存 ${(matchedTask!.progress * 100).round()}%',
+                ),
+              };
+
+              return Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xF5131419),
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(24),
+                  ),
+                  border: Border(
+                    top: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.1),
+                      width: 0.75,
+                    ),
+                  ),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 36,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: Colors.white24,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        // 顶部快捷大按钮网格
+                        Row(
+                          children: [
+                            if (!_isLocal && item.canDownload) ...[
+                              Expanded(
+                                child: _ConsoleActionTile(
+                                  icon: dlIcon,
+                                  label: dlLabel,
+                                  highlighted: matchedTask?.status ==
+                                      DownloadStatus.completed,
+                                  onTap: () async {
+                                    if (matchedTask == null) {
+                                      Navigator.pop(ctx);
+                                      await _triggerDownload(item);
+                                    } else if (matchedTask.status ==
+                                        DownloadStatus.failed) {
+                                      await downloader.retry(
+                                        matchedTask.taskId,
+                                      );
+                                    } else if (matchedTask.status ==
+                                        DownloadStatus.paused) {
+                                      await downloader.resume(
+                                        matchedTask.taskId,
+                                      );
+                                    } else if (matchedTask.status ==
+                                        DownloadStatus.completed) {
+                                      Navigator.pop(ctx);
+                                      if (mounted) {
+                                        context.push(AppRoutePaths.downloads);
+                                      }
+                                    } else {
+                                      await downloader.pause(
+                                        matchedTask.taskId,
+                                      );
+                                    }
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: _ConsoleActionTile(
+                                icon: Icons.folder_copy_outlined,
+                                label: activeDownloads > 0
+                                    ? '下载($activeDownloads)'
+                                    : '下载管理',
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  context.push(AppRoutePaths.downloads);
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _ConsoleActionTile(
+                                icon: eps.length > 1
+                                    ? Icons.format_list_numbered_rounded
+                                    : Icons.grid_view_rounded,
+                                label: eps.length > 1
+                                    ? '选集(${eps.length})'
+                                    : '列表选片',
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  if (eps.length > 1) {
+                                    _openEpisodesDrawer(item, eps);
+                                  } else {
+                                    setState(() => _miniTopMode = true);
+                                  }
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _ConsoleActionTile(
+                                icon: isCoverMode
+                                    ? Icons.fit_screen_rounded
+                                    : Icons.aspect_ratio_rounded,
+                                label: isCoverMode ? '画面:铺满' : '画面:适应',
+                                onTap: () {
+                                  _toggleCoverFit();
+                                  setSheetState(() {});
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 14),
+
+                        // 单行倍速选择胶囊条
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1C1E26),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              width: 0.75,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '倍速播放',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                height: 32,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: speeds.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(width: 8),
+                                  itemBuilder: (_, idx) {
+                                    final s = speeds[idx];
+                                    final selected =
+                                        (s - currentSpeed).abs() < 0.02;
+                                    return GestureDetector(
+                                      onTap: () {
+                                        _playerController.setRate(s);
+                                        setSheetState(() {});
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? Colors.white
+                                              : const Color(0xFF272A35),
+                                          borderRadius: BorderRadius.circular(
+                                            16,
+                                          ),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          '${s}x',
+                                          style: TextStyle(
+                                            color: selected
+                                                ? const Color(0xFF111216)
+                                                : Colors.white.withValues(
+                                                    alpha: 0.85,
+                                                  ),
+                                            fontSize: 12.5,
+                                            fontWeight: selected
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        const SizedBox(height: 12),
+
+                        // 底部设置与投屏列表卡
+                        Container(
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1C1E26),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              width: 0.75,
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              ListTile(
+                                leading: const Icon(
+                                  Icons.tune_rounded,
+                                  color: Colors.white,
+                                ),
+                                title: const Text(
+                                  '播放设置',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: Colors.white54,
+                                ),
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  _openShortSettings();
+                                },
+                              ),
+                              Divider(
+                                height: 1,
+                                indent: 16,
+                                endIndent: 16,
+                                color: Colors.white.withValues(alpha: 0.07),
+                              ),
+                              ListTile(
+                                leading: const Icon(
+                                  Icons.cast_rounded,
+                                  color: Colors.white,
+                                ),
+                                title: const Text(
+                                  '局域网投屏',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: Colors.white54,
+                                ),
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  final st = _playerController.activeStream;
+                                  if (st == null || st.url.isEmpty) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('当前暂无可供投屏的媒体流'),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  showModalBottomSheet<void>(
+                                    context: context,
+                                    isScrollControlled: true,
+                                    builder: (_) => DlnaCastSheet(
+                                      stream: st,
+                                      title: item.title,
+                                      currentPosition:
+                                          _playerController.position,
+                                      totalDuration:
+                                          _playerController.duration,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
           );
         },
-        onStreamSelected: (idx) =>
-            _playerController.switchQuality(idx, proxyServer: proxy),
-        onSubtitleSelected: _playerController.selectSubtitle,
       ),
     );
   }
@@ -754,6 +1054,14 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
           itemBuilder: (context, index) {
             final item = _items[index];
             final isCurrent = index == _currentIndex;
+            final showPausedCenter = isCurrent &&
+                !_resolvingCurrent &&
+                _playerController.isEngineReady &&
+                _playerController.activeStream != null &&
+                !_playerController.playing &&
+                !_playerController.buffering &&
+                _playerController.errorMessage == null;
+
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -764,18 +1072,15 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                     immersiveOnly: true,
                     showBackButton: false,
                     showFullscreenButton: false,
-                    onImmersiveDoubleTap: () => _handleDoubleTapFavorite(item),
                     onRequestRetry: () => _activateItem(index),
                   )
-                else if (!_isLocal)
+                else
                   PlayerCoverImage(
                     resource: item.cover,
                     fit: BoxFit.cover,
-                  )
-                else
-                  Container(color: Colors.black),
+                  ),
 
-                // 底部透明渐隐保护层
+                // 底部透明渐隐保护层，保证片名与右下角按钮在明暗视频上皆清晰可读
                 const IgnorePointer(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
@@ -791,7 +1096,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                   ),
                 ),
 
-                // 解析缓冲中或暂停图标提示
+                // 解析缓冲中指示器
                 if (isCurrent && _resolvingCurrent)
                   const IgnorePointer(
                     child: Center(
@@ -804,49 +1109,44 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                         ),
                       ),
                     ),
-                  )
-                else if (isCurrent &&
-                    !_playerController.playing &&
-                    !_playerController.buffering)
-                  IgnorePointer(
-                    child: Center(
-                      child: Icon(
-                        Icons.play_arrow_rounded,
-                        size: 72,
-                        color: Colors.white.withValues(alpha: 0.72),
-                      ),
-                    ),
                   ),
 
-                // 双击红心大图标动画
+                // 屏幕正中央唯一一个磨砂圆形暂停三角图标（绝不重叠）
                 if (isCurrent)
                   IgnorePointer(
                     child: Center(
-                      child: AnimatedScale(
-                        scale: _showDoubleTapHeart ? 1.15 : 0.0,
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.elasticOut,
-                        child: AnimatedOpacity(
-                          opacity: _showDoubleTapHeart ? 0.95 : 0.0,
-                          duration: const Duration(milliseconds: 180),
+                      child: AnimatedOpacity(
+                        opacity: showPausedCenter ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 160),
+                        child: Container(
+                          width: 64,
+                          height: 64,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.22),
+                              width: 1,
+                            ),
+                          ),
                           child: const Icon(
-                            Icons.favorite_rounded,
-                            color: AppTheme.accentCoral,
-                            size: 92,
+                            Icons.play_arrow_rounded,
+                            size: 38,
+                            color: Colors.white,
                           ),
                         ),
                       ),
                     ),
                   ),
 
-                // 右侧交互柱 + 左下角简介与底部极细进度条
+                // 左下角简介、右下角唯一菜单按钮与底部极细进度条
                 _buildImmersiveOverlayUi(item),
               ],
             );
           },
         ),
 
-        // 顶部极简透明返回与队列角标
+        // 顶部极简透明返回与轻量化队列计数
         SafeArea(
           bottom: false,
           child: Padding(
@@ -862,35 +1162,27 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                   onPressed: () => Navigator.of(context).maybePop(),
                   icon: const Icon(Icons.arrow_back_rounded),
                 ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Text(
-                    '${_effectiveSource.name} · ${_currentIndex + 1}/${_items.length}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                if (_items.length > 1) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Text(
+                      '${_currentIndex + 1} / ${_items.length}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: '小窗连选',
-                  color: Colors.white,
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.black.withValues(alpha: 0.35),
-                  ),
-                  onPressed: () => setState(() => _miniTopMode = true),
-                  icon: const Icon(Icons.picture_in_picture_alt_rounded),
-                ),
+                ],
               ],
             ),
           ),
@@ -903,7 +1195,6 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     final downloader = ref.watch(downloadServiceProvider);
     final eps = _episodesFor(item);
     final epIdx = _activeEpIdxFor(item, eps);
-    final isCoverMode = _playerController.aspectMode == PlayerAspectMode.cover;
 
     final totalMs = _playerController.duration.inMilliseconds.toDouble();
     final safeMax = totalMs > 0 ? totalMs : 1.0;
@@ -919,18 +1210,18 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+            padding: const EdgeInsets.fromLTRB(16, 0, 14, 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                // 左下角作者 / 标题 / 选集状态 / 标签
+                // 左下角作品标题与多集选集胶囊
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if ((item.creatorName?.isNotEmpty ?? false) ||
-                          (item.creatorId?.isNotEmpty ?? false))
+                          (item.creatorId?.isNotEmpty ?? false)) ...[
                         GestureDetector(
                           onTap: () {
                             if (_isLocal ||
@@ -948,69 +1239,58 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                               ),
                             );
                           },
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (!_isLocal &&
-                                  item.creatorAvatar != null &&
-                                  item.creatorAvatar!.url.isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: SizedBox(
-                                    width: 30,
-                                    height: 30,
-                                    child: PlayerCoverImage(
-                                      resource: item.creatorAvatar,
-                                      borderRadius: BorderRadius.circular(15),
-                                      placeholderIcon: Icons.person_rounded,
-                                    ),
-                                  ),
-                                ),
-                              Flexible(
-                                child: Text(
-                                  '@${item.creatorName ?? item.creatorId}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                              ),
-                            ],
+                          child: Text(
+                            '@${item.creatorName ?? item.creatorId}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14.5,
+                              shadows: [
+                                Shadow(color: Colors.black54, blurRadius: 4),
+                              ],
+                            ),
                           ),
                         ),
-                      const SizedBox(height: 6),
+                        const SizedBox(height: 5),
+                      ],
                       Text(
                         item.title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
                           height: 1.35,
+                          shadows: [
+                            Shadow(color: Colors.black54, blurRadius: 4),
+                          ],
                         ),
                       ),
                       if (eps.length > 1) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                         GestureDetector(
                           onTap: () => _openEpisodesDrawer(item, eps),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
+                              horizontal: 11,
+                              vertical: 5,
                             ),
                             decoration: BoxDecoration(
                               color: Colors.white.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.16),
+                                width: 0.7,
+                              ),
                             ),
                             child: Text(
-                              '正在播放 ${eps[epIdx].title} / 共 ${eps.length} 集  ›',
+                              '${eps[epIdx].title} · 共 ${eps.length} 集  ›',
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -1029,154 +1309,84 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                           ),
                         ),
                       ],
-                      if (!_isLocal && item.tags.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: item.tags.take(4).map((tag) {
-                            final rawLabel = (tag.title ?? tag.id).trim();
-                            // 避免源数据自带 # 前缀时重复拼接双 ##
-                            final displayLabel = rawLabel.startsWith('#')
-                                ? rawLabel
-                                : '#$rawLabel';
-                            return InkWell(
-                              onTap: () {
-                                context.push(
-                                  AppRoutePaths.tag,
-                                  extra: TagListRouteArgs(
-                                    source: _effectiveSource,
-                                    target: tag,
-                                  ),
-                                );
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Text(
-                                  displayLabel,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                      ],
                     ],
                   ),
                 ),
 
-                const SizedBox(width: 12),
+                const SizedBox(width: 14),
 
-                // 右侧极简悬浮交互柱
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    StreamBuilder<bool>(
-                      stream: _db.watchIsFavorite(
-                        _effectiveSource.id,
-                        item.id,
-                      ),
-                      initialData: false,
-                      builder: (ctx, snap) {
-                        final fav = snap.data ?? false;
-                        return _ShortActionButton(
-                          icon: fav
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          iconColor:
-                              fav ? AppTheme.accentCoral : Colors.white,
-                          label: fav ? '已收藏' : '收藏',
-                          onTap: () => _toggleFavorite(item),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 14),
-                    if (eps.length > 1) ...[
-                      _ShortActionButton(
-                        icon: Icons.format_list_numbered_rounded,
-                        label: '选集 ${epIdx + 1}/${eps.length}',
-                        onTap: () => _openEpisodesDrawer(item, eps),
-                      ),
-                      const SizedBox(height: 14),
-                    ],
-                    if (!_isLocal && item.canDownload) ...[
-                      StreamBuilder<List<DownloadTaskRecord>>(
-                        stream: downloader.tasksStream,
-                        initialData: downloader.currentTasks,
-                        builder: (ctx, snap) {
-                          final tasks = snap.data ?? const [];
-                          DownloadTaskRecord? matched;
-                          for (final t in tasks) {
-                            if (t.sourceId == _effectiveSource.id &&
-                                t.videoId == item.id) {
-                              matched = t;
-                              break;
-                            }
-                          }
-                          return _ShortDownloadButton(
-                            task: matched,
-                            onTap: () {
-                              if (matched == null) {
-                                _triggerDownload(item);
-                              } else if (matched.status ==
-                                  DownloadStatus.failed) {
-                                downloader.retry(matched.taskId);
-                              } else if (matched.status ==
-                                  DownloadStatus.completed) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('已离线缓存完毕，播放优先走本地'),
+                // 右下角唯一菜单按钮（下载中带柔和进度指示）
+                StreamBuilder<List<DownloadTaskRecord>>(
+                  stream: downloader.tasksStream,
+                  initialData: downloader.currentTasks,
+                  builder: (ctx, snap) {
+                    final tasks = snap.data ?? const <DownloadTaskRecord>[];
+                    final matched = _matchDownloadTask(tasks, item);
+                    final isDownloading = matched != null &&
+                        (matched.status == DownloadStatus.downloading ||
+                            matched.status == DownloadStatus.queued);
+
+                    return Tooltip(
+                      message: '播放菜单',
+                      child: GestureDetector(
+                        onTap: () => _openCornerConsoleSheet(item),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.22),
+                              width: 1,
+                            ),
+                          ),
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              if (isDownloading)
+                                SizedBox(
+                                  width: 42,
+                                  height: 42,
+                                  child: CircularProgressIndicator(
+                                    value: matched.progress > 0
+                                        ? matched.progress
+                                        : null,
+                                    strokeWidth: 2.2,
+                                    color: Colors.white,
+                                    backgroundColor: Colors.transparent,
                                   ),
-                                );
-                              } else if (matched.status ==
-                                  DownloadStatus.paused) {
-                                downloader.resume(matched.taskId);
-                              } else {
-                                downloader.pause(matched.taskId);
-                              }
-                            },
-                          );
-                        },
+                                ),
+                              const Icon(
+                                Icons.more_horiz_rounded,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                              if (matched?.status == DownloadStatus.completed)
+                                Positioned(
+                                  top: 8,
+                                  right: 8,
+                                  child: Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF22C55E),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 14),
-                    ],
-                    _ShortActionButton(
-                      icon: Icons.speed_rounded,
-                      label: '${_playerController.rate}x',
-                      onTap: _cyclePlaybackSpeed,
-                    ),
-                    const SizedBox(height: 14),
-                    _ShortActionButton(
-                      icon: isCoverMode
-                          ? Icons.fit_screen_rounded
-                          : Icons.aspect_ratio_rounded,
-                      label: isCoverMode ? '铺满' : '适应',
-                      onTap: _toggleCoverFit,
-                    ),
-                    const SizedBox(height: 10),
-                    IconButton(
-                      tooltip: '更多与投屏',
-                      color: Colors.white,
-                      onPressed: () => _openMoreActionSheet(item),
-                      icon: const Icon(Icons.more_horiz_rounded),
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ],
             ),
           ),
 
-          // 底部 2.2px 极简可拖动进度条
+          // 底部 2px 极细可拖动进度条
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Column(
@@ -1208,9 +1418,9 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                   height: 20,
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(
-                      trackHeight: _isDraggingProgress ? 4.2 : 2.2,
+                      trackHeight: _isDraggingProgress ? 4.2 : 2.0,
                       thumbShape: RoundSliderThumbShape(
-                        enabledThumbRadius: _isDraggingProgress ? 6 : 3,
+                        enabledThumbRadius: _isDraggingProgress ? 6 : 2.5,
                       ),
                       overlayShape: const RoundSliderOverlayShape(
                         overlayRadius: 12,
@@ -1244,68 +1454,6 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  void _openMoreActionSheet(MediaItem item) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 8),
-            ListTile(
-              leading: const Icon(Icons.tune_rounded),
-              title: const Text('播放参数与高级设置'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openShortSettings();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.cast_rounded),
-              title: const Text('DLNA 局域网投屏'),
-              onTap: () {
-                Navigator.pop(ctx);
-                final st = _playerController.activeStream;
-                if (st == null || st.url.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('当前暂无可供投屏的媒体流')),
-                  );
-                  return;
-                }
-                showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  builder: (_) => DlnaCastSheet(
-                    stream: st,
-                    title: item.title,
-                    currentPosition: _playerController.position,
-                    totalDuration: _playerController.duration,
-                  ),
-                );
-              },
-            ),
-            if (!_isLocal && item.detailTarget != null)
-              ListTile(
-                leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('切换传统选集详情视图'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  context.push(
-                    AppRoutePaths.detail,
-                    extra: DetailRouteArgs(
-                      source: _effectiveSource,
-                      target: item.detailTarget!,
-                      item: item,
-                    ),
-                  );
-                },
-              ),
-          ],
-        ),
       ),
     );
   }
@@ -1429,18 +1577,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              if (_isLocal)
-                                Container(
-                                  color: const Color(0xFF14151A),
-                                  alignment: Alignment.center,
-                                  child: const Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: Colors.white54,
-                                    size: 28,
-                                  ),
-                                )
-                              else
-                                PlayerCoverImage(resource: item.cover),
+                              PlayerCoverImage(resource: item.cover),
                               if (isPlayingThis)
                                 Container(
                                   color: Colors.black.withValues(alpha: 0.45),
@@ -1481,118 +1618,59 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
   }
 }
 
-class _ShortActionButton extends StatelessWidget {
-  const _ShortActionButton({
+class _ConsoleActionTile extends StatelessWidget {
+  const _ConsoleActionTile({
     required this.icon,
     required this.label,
     required this.onTap,
-    this.iconColor = Colors.white,
+    this.highlighted = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final Color iconColor;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return InkWell(
       onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.34),
-              shape: BoxShape.circle,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1C1E26),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: highlighted
+                ? const Color(0xFF22C55E).withValues(alpha: 0.5)
+                : Colors.white.withValues(alpha: 0.08),
+            width: 0.75,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              color: highlighted ? const Color(0xFF22C55E) : Colors.white,
+              size: 22,
             ),
-            child: Icon(icon, color: iconColor, size: 23),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w500,
-              shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: highlighted
+                    ? const Color(0xFF22C55E)
+                    : Colors.white.withValues(alpha: 0.88),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ShortDownloadButton extends StatelessWidget {
-  const _ShortDownloadButton({required this.task, required this.onTap});
-
-  final DownloadTaskRecord? task;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    if (task == null) {
-      return _ShortActionButton(
-        icon: Icons.download_rounded,
-        label: '缓存',
-        onTap: onTap,
-      );
-    }
-    if (task!.status == DownloadStatus.completed) {
-      return _ShortActionButton(
-        icon: Icons.offline_pin_rounded,
-        iconColor: Colors.greenAccent,
-        label: '已缓存',
-        onTap: onTap,
-      );
-    }
-    if (task!.status == DownloadStatus.failed) {
-      return _ShortActionButton(
-        icon: Icons.error_outline_rounded,
-        iconColor: Colors.amberAccent,
-        label: '重试',
-        onTap: onTap,
-      );
-    }
-
-    final pct = (task!.progress.clamp(0.0, 1.0) * 100).round();
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 42,
-            height: 42,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                CircularProgressIndicator(
-                  value: task!.progress > 0 ? task!.progress : null,
-                  strokeWidth: 2.8,
-                  backgroundColor: Colors.white24,
-                  color: Colors.white,
-                ),
-                Text(
-                  '$pct%',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            task!.status == DownloadStatus.paused ? '已暂停' : '缓存中',
-            style: const TextStyle(color: Colors.white, fontSize: 10.5),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/material.dart';
@@ -9,9 +10,12 @@ import 'package:ysp_engine/ysp_engine.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/downloads/download_models.dart';
+import '../../../core/downloads/media_cache_actions.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/settings/app_settings.dart';
+import '../../../shared/widgets/episode_flow_chips.dart';
 import '../../../shared/widgets/media_cover_image.dart';
 import '../widgets/dlna_cast_sheet.dart';
 import '../widgets/player_cover_image.dart';
@@ -96,11 +100,32 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     );
 
     if (_items.isNotEmpty) {
+      final firstItem = _items[_currentIndex];
+      final preloaded = widget.args.preloadedDetail;
+      if (preloaded != null) {
+        _detailCache[firstItem.id] = preloaded;
+        if (widget.args.initialEpisodeId != null &&
+            widget.args.initialEpisodeId!.isNotEmpty &&
+            preloaded.routes.isNotEmpty) {
+          final eps = preloaded.routes.first.episodes;
+          final matchedIdx = eps.indexWhere(
+            (e) => e.id == widget.args.initialEpisodeId,
+          );
+          if (matchedIdx >= 0) {
+            _selectedEpIndex[firstItem.id] = matchedIdx;
+          }
+        }
+      }
       _activateItem(
         _currentIndex,
         initialSeekMs: widget.args.initialPositionMs,
       );
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+      }
+    });
   }
 
   @override
@@ -150,7 +175,66 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     }
   }
 
-  Future<(PlayableStream?, String episodeId, String episodeTitle)>
+  PlayableStream _buildLocalCachedStream(String localPath) {
+    final lower = localPath.toLowerCase();
+    final isHls = lower.endsWith('.m3u8') || lower.endsWith('.m3u');
+    return PlayableStream(
+      url: localPath,
+      format: isHls ? StreamFormat.hls : StreamFormat.auto,
+    );
+  }
+
+  /// 网络离线或远端接口超时时，从本地已完成缓存记录重建离线剧集详情。
+  VideoDetail? _buildOfflineDetailFallback(
+    MediaItem item,
+    OfflineDownloadService downloader,
+  ) {
+    final tasks = downloader
+        .getTasksForMedia(_effectiveSource.id, item.id)
+        .where(
+          (t) =>
+              t.status == DownloadStatus.completed &&
+              t.localPath != null &&
+              t.localPath!.trim().isNotEmpty &&
+              File(t.localPath!).existsSync(),
+        )
+        .toList();
+    if (tasks.isEmpty) return null;
+
+    tasks.sort((a, b) {
+      final orderA = extractEpisodeOrder(a.episodeTitle, a.episodeId);
+      final orderB = extractEpisodeOrder(b.episodeTitle, b.episodeId);
+      if (orderA != null && orderB != null && orderA != orderB) {
+        return orderA.compareTo(orderB);
+      }
+      return a.createdAt.compareTo(b.createdAt);
+    });
+
+    return VideoDetail(
+      id: item.id,
+      sourceId: _effectiveSource.id,
+      title: item.title,
+      cover: item.cover,
+      routes: [
+        PlayRoute(
+          id: 'offline_cache',
+          name: '离线缓存',
+          episodes: [
+            for (final t in tasks)
+              EpisodeItem(
+                id: t.episodeId.isNotEmpty ? t.episodeId : t.videoId,
+                title: t.episodeTitle.trim().isNotEmpty
+                    ? t.episodeTitle.trim()
+                    : '正片',
+                stream: _buildLocalCachedStream(t.localPath!.trim()),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<(PlayableStream?, String episodeId, String episodeTitle, bool isOfflineHit)>
       _resolveItemStream(MediaItem item, {int? episodeIndex}) async {
     if (_isLocal) {
       final localPath = (item.playStream?.url.trim().isNotEmpty ?? false)
@@ -159,16 +243,32 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
               ? item.cover!.url.trim()
               : (item.detailTarget?.id ?? item.id));
       final localStream = item.playStream ?? PlayableStream(url: localPath);
-      return (localStream, localPath, '本地视频');
+      return (localStream, localPath, '本地视频', false);
     }
 
     final execService = ref.read(sourceExecutionServiceProvider);
+    final downloader = ref.read(downloadServiceProvider);
+    final settings =
+        ref.read(appSettingsProvider).value ?? const AppSettings();
+    final preferCache = settings.autoUseOfflineCache;
 
-    // 1. 已显式携带播放流地址的直出短视频
-    if (item.playStream != null && item.playStream!.url.isNotEmpty) {
+    // 1. 已显式携带播放流地址的直出短视频（但若有指定 episodeIndex 则先走多集详情逻辑）
+    if (item.playStream != null &&
+        item.playStream!.url.isNotEmpty &&
+        _detailCache[item.id] == null) {
+      if (preferCache) {
+        final localHit = downloader.getCompletedLocalPath(
+          _effectiveSource.id,
+          item.id,
+          episodeId: item.id,
+        );
+        if (localHit != null) {
+          return (_buildLocalCachedStream(localHit), item.id, '正片', true);
+        }
+      }
       final cacheKey = '${item.id}::0';
       if (_resolvedStreams.containsKey(cacheKey)) {
-        return (_resolvedStreams[cacheKey], item.id, '正片');
+        return (_resolvedStreams[cacheKey], item.id, '正片', false);
       }
       final resolved = await execService.resolvePlayStream(
         _effectiveSource,
@@ -176,15 +276,23 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
         existing: item.playStream,
       );
       _resolvedStreams[cacheKey] = resolved;
-      return (resolved, item.id, '正片');
+      return (resolved, item.id, '正片', false);
     }
 
-    // 2. 带有详情锚点的作品/短剧：自动拉取剧集列表并解析对应集数的可播流
+    // 2. 带有详情锚点的作品/短剧：拉取剧集列表，支持断网时回退本地已缓存剧集
     var detail = _detailCache[item.id];
     if (detail == null) {
       final target = item.detailTarget ??
           PageTarget(type: 'detail', id: item.id, title: item.title);
-      detail = await execService.loadVideoDetail(_effectiveSource, target);
+      try {
+        detail = await execService.loadVideoDetail(_effectiveSource, target);
+      } catch (e) {
+        final fallback = preferCache
+            ? _buildOfflineDetailFallback(item, downloader)
+            : null;
+        if (fallback == null) rethrow;
+        detail = fallback;
+      }
       _detailCache[item.id] = detail;
     }
 
@@ -192,11 +300,21 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
         ? detail.routes.first.episodes
         : const <EpisodeItem>[];
     if (eps.isEmpty) {
+      if (preferCache) {
+        final localHit = downloader.getCompletedLocalPath(
+          _effectiveSource.id,
+          item.id,
+          episodeId: item.id,
+        );
+        if (localHit != null) {
+          return (_buildLocalCachedStream(localHit), item.id, '正片', true);
+        }
+      }
       final fallback = await execService.resolvePlayStream(
         _effectiveSource,
         episodeId: item.id,
       );
-      return (fallback, item.id, '正片');
+      return (fallback, item.id, '正片', false);
     }
 
     final chosenIdx =
@@ -204,10 +322,31 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     _selectedEpIndex[item.id] = chosenIdx;
     final ep = eps[chosenIdx];
 
+    // 3. 优先检查本地离线缓存：命中时彻底跳过远端解析，零流量秒开
+    if (preferCache) {
+      final localHit = downloader.getCompletedLocalPath(
+        _effectiveSource.id,
+        item.id,
+        episodeId: ep.id,
+      );
+      if (localHit != null) {
+        return (_buildLocalCachedStream(localHit), ep.id, ep.title, true);
+      }
+    }
+
+    // 若剧集本身已携带本地文件路径（例如从下载管理离线详情进入），直接本地播放
+    final existingUrl = ep.stream?.url.trim() ?? '';
+    final isLocalStreamPath = existingUrl.isNotEmpty &&
+        !existingUrl.toLowerCase().startsWith('http://') &&
+        !existingUrl.toLowerCase().startsWith('https://');
+    if (isLocalStreamPath && File(existingUrl).existsSync()) {
+      return (ep.stream, ep.id, ep.title, true);
+    }
+
     final cacheKey = '${item.id}::${ep.id}';
     final cached = _resolvedStreams[cacheKey];
     if (cached != null && cached.url.isNotEmpty) {
-      return (cached, ep.id, ep.title);
+      return (cached, ep.id, ep.title, false);
     }
 
     final resolved = await execService.resolvePlayStream(
@@ -216,7 +355,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
       existing: ep.stream,
     );
     _resolvedStreams[cacheKey] = resolved;
-    return (resolved, ep.id, ep.title);
+    return (resolved, ep.id, ep.title, false);
   }
 
   Future<void> _activateItem(int index, {int initialSeekMs = 0}) async {
@@ -239,7 +378,8 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     }
 
     try {
-      final (stream, epId, epTitle) = await _resolveItemStream(item);
+      final (stream, epId, epTitle, isOfflineHit) =
+          await _resolveItemStream(item);
       if (!mounted || _currentIndex != index) return;
 
       final eps = _episodesFor(item);
@@ -261,6 +401,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
         episodeId: epId,
         episodeTitle: epTitle,
         initialSeekMs: initialSeekMs,
+        isOfflineHit: isOfflineHit,
       );
     } catch (e) {
       if (!mounted) return;
@@ -279,7 +420,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
       _resolvingCurrent = true;
     });
     try {
-      final (stream, epId, epTitle) = await _resolveItemStream(
+      final (stream, epId, epTitle, isOfflineHit) = await _resolveItemStream(
         item,
         episodeIndex: epIndex,
       );
@@ -296,6 +437,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
         stream: stream,
         episodeId: epId,
         episodeTitle: epTitle,
+        isOfflineHit: isOfflineHit,
       );
     } catch (e) {
       if (!mounted) return;
@@ -314,13 +456,17 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     required String episodeId,
     required String episodeTitle,
     int initialSeekMs = 0,
+    bool isOfflineHit = false,
   }) async {
     final settings = ref.read(appSettingsProvider).value ?? const AppSettings();
     final proxy = ref.read(mediaProxyProvider);
     final downloader = ref.read(downloadServiceProvider);
 
     var danmaku = const <DanmakuItem>[];
-    if (!_isLocal && stream.danmakuUrl != null && stream.danmakuUrl!.isNotEmpty) {
+    if (!_isLocal &&
+        !isOfflineHit &&
+        stream.danmakuUrl != null &&
+        stream.danmakuUrl!.isNotEmpty) {
       try {
         danmaku = await ref
             .read(sourceExecutionServiceProvider)
@@ -337,6 +483,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
       videoId: item.id,
       episodeId: episodeId,
       preferOfflineCache: !_isLocal && settings.autoUseOfflineCache,
+      forceLocalCache: isOfflineHit,
       // 始终传入本地代理网关，确保离线缓存的本地 HLS 清单也能自动挂载起播
       proxyServer: proxy,
       downloadService: _isLocal ? null : downloader,
@@ -352,7 +499,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
 
   void _preResolveNext(MediaItem nextItem) {
     if (_isLocal || nextItem.playStream == null) return;
-    _resolveItemStream(nextItem).catchError((_) => (null, '', ''));
+    _resolveItemStream(nextItem).catchError((_) => (null, '', '', false));
   }
 
   Future<void> _loadMoreItems() async {
@@ -436,10 +583,28 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     );
   }
 
-  Future<void> _triggerDownload(MediaItem item) async {
+  Future<void> _triggerSingleOrWholeDownload(MediaItem item) async {
     if (_isLocal) return;
+    final detail = _detailCache[item.id];
+    if (detail != null &&
+        detail.routes.isNotEmpty &&
+        detail.routes.first.episodes.length > 1) {
+      await cacheWholeMedia(
+        context,
+        ref,
+        _effectiveSource,
+        item,
+        existingRoutes: detail.routes,
+      );
+      return;
+    }
+    if (item.detailTarget != null && item.playStream == null) {
+      await cacheWholeMedia(context, ref, _effectiveSource, item);
+      return;
+    }
+
     final downloader = ref.read(downloadServiceProvider);
-    final (stream, epId, epTitle) = await _resolveItemStream(item);
+    final (stream, epId, epTitle, _) = await _resolveItemStream(item);
     if (stream == null || stream.url.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -461,7 +626,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已添加到下载队列：${item.title}')),
+        SnackBar(content: Text('已添加到缓存队列：${item.title}')),
       );
     }
   }
@@ -474,119 +639,168 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
   }
 
   void _openEpisodesDrawer(MediaItem item, List<EpisodeItem> eps) {
-    final activeIdx = _activeEpIdxFor(item, eps);
+    final detail = _detailCache[item.id];
+    final routes = detail?.routes;
+
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.62,
-        ),
-        decoration: const BoxDecoration(
-          color: Color(0xF5131419),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
-                ),
+      builder: (ctx) => Consumer(
+        builder: (ctx, sheetRef, _) {
+          final activeIdx = _activeEpIdxFor(item, eps);
+          final tasks = sheetRef.watch(downloadTasksStreamProvider).value ??
+              sheetRef.read(downloadServiceProvider).currentTasks;
+          final taskByEpId = <String, DownloadTaskRecord>{
+            for (final t in tasks)
+              if (t.sourceId == _effectiveSource.id && t.videoId == item.id)
+                t.episodeId: t,
+          };
+
+          final chipItems = [
+            for (var i = 0; i < eps.length; i++)
+              EpisodeChipData(
+                episodeId: eps[i].id,
+                title: eps[i].title,
+                isPlaying: i == activeIdx,
+                isCompleted:
+                    taskByEpId[eps[i].id]?.status == DownloadStatus.completed,
+                isDownloading:
+                    taskByEpId[eps[i].id]?.status ==
+                        DownloadStatus.downloading ||
+                    taskByEpId[eps[i].id]?.status == DownloadStatus.queued,
+                isPaused:
+                    taskByEpId[eps[i].id]?.status == DownloadStatus.paused,
+                isFailed:
+                    taskByEpId[eps[i].id]?.status == DownloadStatus.failed,
+                progress: taskByEpId[eps[i].id]?.progress ?? 0.0,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 16, 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
+          ];
+
+          return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.68,
+            ),
+            decoration: const BoxDecoration(
+              color: Color(0xF5131419),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 10),
+                  Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 12, 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '选集播放 · 共 ${eps.length} 集',
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!_isLocal && item.canDownload) ...[
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              cacheWholeMedia(
+                                context,
+                                ref,
+                                _effectiveSource,
+                                item,
+                                existingRoutes: routes,
+                              );
+                            },
+                            icon: const Icon(Icons.download_rounded, size: 17),
+                            label: const Text(
+                              '缓存整剧',
+                              style: TextStyle(fontSize: 12.5),
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '选集播放 · 共 ${eps.length} 集',
-                            style: const TextStyle(
-                              color: Colors.white60,
-                              fontSize: 12,
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white70,
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              showEpisodeCachePickerSheet(
+                                context,
+                                ref,
+                                _effectiveSource,
+                                item,
+                                existingRoutes: routes,
+                              );
+                            },
+                            child: const Text(
+                              '选集缓存',
+                              style: TextStyle(fontSize: 12.5),
                             ),
                           ),
                         ],
-                      ),
+                        IconButton(
+                          color: Colors.white70,
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      color: Colors.white70,
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(color: Colors.white12, height: 1),
-              Flexible(
-                child: GridView.builder(
-                  padding: const EdgeInsets.all(16),
-                  shrinkWrap: true,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    childAspectRatio: 2.1,
                   ),
-                  itemCount: eps.length,
-                  itemBuilder: (c, idx) {
-                    final ep = eps[idx];
-                    final selected = idx == activeIdx;
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _switchEpisode(item, idx);
-                      },
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? Colors.white
-                              : Colors.white.withValues(alpha: 0.09),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          ep.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: selected ? Colors.black : Colors.white,
-                            fontSize: 12.5,
-                            fontWeight:
-                                selected ? FontWeight.w800 : FontWeight.w500,
-                          ),
+                  const Divider(color: Colors.white12, height: 1),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: EpisodeFlowChips(
+                          episodes: chipItems,
+                          darkSurface: true,
+                          onTap: (idx) {
+                            Navigator.pop(ctx);
+                            _switchEpisode(item, idx);
+                          },
                         ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -666,7 +880,11 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
             initialData: downloader.currentTasks,
             builder: (ctx, snap) {
               final tasks = snap.data ?? const <DownloadTaskRecord>[];
+              final groupMap = indexDownloadGroups(tasks);
+              final group = groupMap['${_effectiveSource.id}::${item.id}'];
               final matchedTask = _matchDownloadTask(tasks, item);
+              final isSeries = eps.length > 1 ||
+                  (item.detailTarget != null && item.playStream == null);
               final activeDownloads = tasks
                   .where(
                     (t) =>
@@ -675,25 +893,47 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                   )
                   .length;
 
-              final (dlIcon, dlLabel) = switch (matchedTask?.status) {
-                null => (Icons.download_rounded, '下载视频'),
-                DownloadStatus.completed => (
-                  Icons.offline_pin_rounded,
-                  '已下载',
-                ),
-                DownloadStatus.failed => (
-                  Icons.refresh_rounded,
-                  '重试下载',
-                ),
-                DownloadStatus.paused => (
-                  Icons.play_arrow_rounded,
-                  '继续 ${(matchedTask!.progress * 100).round()}%',
-                ),
-                DownloadStatus.queued || DownloadStatus.downloading => (
-                  Icons.downloading_rounded,
-                  '缓存 ${(matchedTask!.progress * 100).round()}%',
-                ),
-              };
+              final IconData dlIcon;
+              final String dlLabel;
+              final bool dlHighlighted;
+              if (isSeries) {
+                if (group != null && group.isAllCompleted && group.totalEpisodes >= eps.length) {
+                  dlIcon = Icons.offline_pin_rounded;
+                  dlLabel = '已缓${group.totalEpisodes}集';
+                  dlHighlighted = true;
+                } else if (group != null && group.isActive) {
+                  dlIcon = Icons.downloading_rounded;
+                  dlLabel = '缓存 ${group.completedEpisodes}/${group.totalEpisodes}';
+                  dlHighlighted = false;
+                } else {
+                  dlIcon = Icons.download_for_offline_rounded;
+                  dlLabel = '缓存整部剧';
+                  dlHighlighted = group != null && group.hasCompleted;
+                }
+              } else {
+                dlHighlighted = matchedTask?.status == DownloadStatus.completed;
+                final (icon, label) = switch (matchedTask?.status) {
+                  null => (Icons.download_rounded, '下载视频'),
+                  DownloadStatus.completed => (
+                    Icons.offline_pin_rounded,
+                    '已下载',
+                  ),
+                  DownloadStatus.failed => (
+                    Icons.refresh_rounded,
+                    '重试下载',
+                  ),
+                  DownloadStatus.paused => (
+                    Icons.play_arrow_rounded,
+                    '继续 ${(matchedTask!.progress * 100).round()}%',
+                  ),
+                  DownloadStatus.queued || DownloadStatus.downloading => (
+                    Icons.downloading_rounded,
+                    '缓存 ${(matchedTask!.progress * 100).round()}%',
+                  ),
+                };
+                dlIcon = icon;
+                dlLabel = label;
+              }
 
               return Container(
                 decoration: BoxDecoration(
@@ -735,12 +975,16 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                                 child: _ConsoleActionTile(
                                   icon: dlIcon,
                                   label: dlLabel,
-                                  highlighted: matchedTask?.status ==
-                                      DownloadStatus.completed,
+                                  highlighted: dlHighlighted,
                                   onTap: () async {
+                                    if (isSeries) {
+                                      Navigator.pop(ctx);
+                                      await _triggerSingleOrWholeDownload(item);
+                                      return;
+                                    }
                                     if (matchedTask == null) {
                                       Navigator.pop(ctx);
-                                      await _triggerDownload(item);
+                                      await _triggerSingleOrWholeDownload(item);
                                     } else if (matchedTask.status ==
                                         DownloadStatus.failed) {
                                       await downloader.retry(
@@ -906,6 +1150,42 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                           ),
                           child: Column(
                             children: [
+                              if (!_isLocal && isSeries && item.canDownload) ...[
+                                ListTile(
+                                  leading: const Icon(
+                                    Icons.checklist_rounded,
+                                    color: Colors.white,
+                                  ),
+                                  title: const Text(
+                                    '选择分集缓存',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  trailing: const Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: Colors.white54,
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(ctx);
+                                    showEpisodeCachePickerSheet(
+                                      context,
+                                      ref,
+                                      _effectiveSource,
+                                      item,
+                                      existingRoutes:
+                                          _detailCache[item.id]?.routes,
+                                    );
+                                  },
+                                ),
+                                Divider(
+                                  height: 1,
+                                  indent: 16,
+                                  endIndent: 16,
+                                  color: Colors.white.withValues(alpha: 0.07),
+                                ),
+                              ],
                               ListTile(
                                 leading: const Icon(
                                   Icons.tune_rounded,
@@ -990,8 +1270,13 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
   }
 
   String _formatDuration(Duration d) {
-    final m = (d.inSeconds ~/ 60).toString().padLeft(2, '0');
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    final totalSec = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final h = totalSec ~/ 3600;
+    final m = ((totalSec % 3600) ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSec % 60).toString().padLeft(2, '0');
+    if (h > 0) {
+      return '$h:$m:$s';
+    }
     return '$m:$s';
   }
 
@@ -1196,13 +1481,24 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
     final eps = _episodesFor(item);
     final epIdx = _activeEpIdxFor(item, eps);
 
-    final totalMs = _playerController.duration.inMilliseconds.toDouble();
+    final totalDuration = _playerController.duration;
+    final totalMs = totalDuration.inMilliseconds.toDouble();
     final safeMax = totalMs > 0 ? totalMs : 1.0;
     final posMs = _isDraggingProgress
         ? _draggingProgressMs
         : _playerController.position.inMilliseconds
             .toDouble()
             .clamp(0.0, safeMax);
+    final currentPosText = _formatDuration(
+      Duration(milliseconds: posMs.round()),
+    );
+    final totalDurText = totalDuration > Duration.zero
+        ? _formatDuration(totalDuration)
+        : ((item.durationSec ?? 0) > 0
+            ? _formatDuration(Duration(seconds: item.durationSec!))
+            : (item.durationText?.trim().isNotEmpty == true
+                ? item.durationText!.trim()
+                : '--:--'));
 
     return SafeArea(
       top: false,
@@ -1254,6 +1550,38 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                           ),
                         ),
                         const SizedBox(height: 5),
+                      ],
+                      if (_playerController.usingLocalCache && !_isLocal) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xCC16A34A),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.offline_pin_rounded,
+                                color: Colors.white,
+                                size: 12,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                '本地缓存',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                       Text(
                         item.title,
@@ -1386,7 +1714,7 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
             ),
           ),
 
-          // 底部 2px 极细可拖动进度条
+          // 底部 2px 极细可拖动进度条与常驻时长栏
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Column(
@@ -1405,13 +1733,47 @@ class _ShortFeedPlayerPageState extends ConsumerState<ShortFeedPlayerPage> {
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Text(
-                        '${_formatDuration(Duration(milliseconds: _draggingProgressMs.round()))} / ${_formatDuration(_playerController.duration)}',
+                        '$currentPosText / $totalDurText',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 1),
+                    child: Row(
+                      children: [
+                        Text(
+                          currentPosText,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                            shadows: [
+                              Shadow(color: Colors.black54, blurRadius: 3),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          totalDurText,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.78),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            shadows: const [
+                              Shadow(color: Colors.black54, blurRadius: 3),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 SizedBox(

@@ -8,6 +8,8 @@ import 'package:ysp_protocol/ysp_protocol.dart';
 import 'package:ysp_proxy/ysp_proxy.dart';
 
 import '../database/app_database.dart';
+import '../downloads/download_foreground_bridge.dart';
+import '../downloads/download_models.dart';
 import '../js/flutter_js_bridge.dart';
 import '../settings/app_settings.dart';
 import '../storage/device_storage_service.dart';
@@ -134,6 +136,29 @@ final downloadServiceProvider = Provider<OfflineDownloadService>((ref) {
       );
     },
     onTaskDeleted: db.deleteDownloadRecord,
+    onResolveStream: (task) async {
+      try {
+        final sources = await db.getAllInstalledSources();
+        InstalledSource? matched;
+        for (final s in sources) {
+          if (s.id == task.sourceId) {
+            matched = s;
+            break;
+          }
+        }
+        if (matched == null) return null;
+        final decoded = jsonDecode(matched.manifestJson);
+        if (decoded is! Map<String, dynamic>) return null;
+        final manifest = SourceManifest.fromJson(decoded);
+        final execService = ref.read(sourceExecutionServiceProvider);
+        return await execService.resolvePlayStream(
+          manifest,
+          episodeId: task.episodeId.isNotEmpty ? task.episodeId : task.videoId,
+        );
+      } catch (_) {
+        return null;
+      }
+    },
   );
 
   ref.listen<AsyncValue<AppSettings>>(appSettingsProvider, (_, next) {
@@ -145,6 +170,40 @@ final downloadServiceProvider = Provider<OfflineDownloadService>((ref) {
 
   ref.onDispose(service.dispose);
   return service;
+});
+
+/// 实时离线下载任务列表流（首帧即推送当前快照，避免界面闪烁）。
+final downloadTasksStreamProvider =
+    StreamProvider<List<DownloadTaskRecord>>((ref) async* {
+      final service = ref.watch(downloadServiceProvider);
+      yield service.currentTasks;
+      yield* service.tasksStream;
+    });
+
+/// 按剧集聚合后的下载分组列表（用于下载管理宫格展示）。
+final downloadGroupsProvider = Provider<List<MediaDownloadGroup>>((ref) {
+  final tasks =
+      ref.watch(downloadTasksStreamProvider).value ??
+      ref.watch(downloadServiceProvider).currentTasks;
+  return groupDownloadTasks(tasks);
+});
+
+/// 按 `sourceId::videoId` 索引的剧集缓存状态表（供全站海报/历史封面实时标示「已缓存」）。
+final downloadGroupMapProvider = Provider<Map<String, MediaDownloadGroup>>((
+  ref,
+) {
+  final groups = ref.watch(downloadGroupsProvider);
+  return {for (final g in groups) g.key: g};
+});
+
+/// 全局 Android 前台下载服务保活桥接器（由根组件持续挂载保活）。
+final downloadForegroundBridgeProvider = Provider<DownloadForegroundBridge>((
+  ref,
+) {
+  final downloadService = ref.watch(downloadServiceProvider);
+  final bridge = DownloadForegroundBridge(downloadService);
+  ref.onDispose(bridge.dispose);
+  return bridge;
 });
 
 /// 开源 DLNA 局域网投屏控制服务。

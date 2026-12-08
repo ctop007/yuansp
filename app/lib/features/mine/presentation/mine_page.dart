@@ -23,7 +23,7 @@ class MinePage extends ConsumerStatefulWidget {
 }
 
 class _MinePageState extends ConsumerState<MinePage> {
-  String _versionLabel = 'v3.0';
+  String _versionLabel = 'v3.1';
   bool _backingUp = false;
 
   @override

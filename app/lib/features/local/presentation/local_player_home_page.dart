@@ -11,9 +11,12 @@ import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../../app/theme/app_theme.dart';
 import '../../../core/database/app_database.dart';
+import '../../../core/downloads/download_models.dart';
+import '../../../core/downloads/media_cache_actions.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/storage/device_storage_service.dart';
+import '../../../shared/widgets/media_cache_badge.dart';
 import '../../../shared/widgets/media_cover_image.dart';
 import '../../../shared/widgets/state_views.dart';
 
@@ -504,6 +507,7 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
                 .contains(SourceCapability.search));
 
     final downloadService = ref.watch(downloadServiceProvider);
+    final downloadGroupMap = ref.watch(downloadGroupMapProvider);
     final histories = ref.watch(watchHistoriesProvider).value ?? const [];
     WatchHistory? latestLocal;
     for (final h in histories) {
@@ -943,12 +947,27 @@ class _LocalPlayerHomePageState extends ConsumerState<LocalPlayerHomePage>
                           delegate: SliverChildBuilderDelegate(
                             (ctx, idx) {
                               final item = remoteFeed.items[idx];
+                              final cacheGroup =
+                                  downloadGroupMap['${activeEntry!.manifest.id}::${item.id}'] ??
+                                  downloadGroupMap['${item.sourceId}::${item.id}'];
                               return _RemotePosterGridCard(
                                 item: item,
+                                cacheGroup: cacheGroup,
                                 onTap: () => _openRemoteShortFeed(
                                   activeEntry!.manifest,
                                   remoteFeed,
                                   idx,
+                                ),
+                                onLongPress: () => showMediaLongPressActionSheet(
+                                  context,
+                                  ref: ref,
+                                  source: activeEntry!.manifest,
+                                  item: item,
+                                  onPlay: () => _openRemoteShortFeed(
+                                    activeEntry!.manifest,
+                                    remoteFeed,
+                                    idx,
+                                  ),
                                 ),
                               );
                             },
@@ -1280,10 +1299,17 @@ class _ContinueWatchingPill extends StatelessWidget {
 }
 
 class _RemotePosterGridCard extends StatelessWidget {
-  const _RemotePosterGridCard({required this.item, required this.onTap});
+  const _RemotePosterGridCard({
+    required this.item,
+    required this.onTap,
+    this.cacheGroup,
+    this.onLongPress,
+  });
 
   final MediaItem item;
   final VoidCallback onTap;
+  final MediaDownloadGroup? cacheGroup;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -1292,6 +1318,7 @@ class _RemotePosterGridCard extends StatelessWidget {
 
     return GestureDetector(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1310,6 +1337,18 @@ class _RemotePosterGridCard extends StatelessWidget {
                     fit: BoxFit.cover,
                     placeholderIcon: Icons.movie_creation_outlined,
                   ),
+                  if (cacheGroup != null && cacheGroup!.badgeLabel.isNotEmpty)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      right: item.badge != null && item.badge!.trim().isNotEmpty
+                          ? 64
+                          : 8,
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: MediaCacheBadge(group: cacheGroup),
+                      ),
+                    ),
                   if (item.badge != null && item.badge!.trim().isNotEmpty)
                     Positioned(
                       top: 8,

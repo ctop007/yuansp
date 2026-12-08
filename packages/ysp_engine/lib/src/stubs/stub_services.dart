@@ -157,6 +157,17 @@ class StubOfflineDownloadService implements OfflineDownloadService {
   }
 
   @override
+  Future<List<DownloadTaskRecord>> enqueueBatch(
+    List<DownloadRequest> requests,
+  ) async {
+    final results = <DownloadTaskRecord>[];
+    for (final request in requests) {
+      results.add(await enqueue(request));
+    }
+    return results;
+  }
+
+  @override
   Future<void> pause(String taskId) async {}
 
   @override
@@ -167,6 +178,23 @@ class StubOfflineDownloadService implements OfflineDownloadService {
 
   @override
   Future<void> delete(String taskId, {bool deleteFiles = true}) async {}
+
+  @override
+  Future<void> pauseGroup(String sourceId, String videoId) async {}
+
+  @override
+  Future<void> resumeGroup(String sourceId, String videoId) async {}
+
+  @override
+  Future<void> deleteGroup(
+    String sourceId,
+    String videoId, {
+    bool deleteFiles = true,
+  }) async {}
+
+  @override
+  List<DownloadTaskRecord> getTasksForMedia(String sourceId, String videoId) =>
+      const [];
 
   @override
   Future<void> pauseAll() async {}

@@ -4,8 +4,11 @@ import 'package:go_router/go_router.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../../app/theme/app_theme.dart';
+import '../../../core/downloads/download_models.dart';
+import '../../../core/downloads/media_cache_actions.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
+import '../../../shared/widgets/media_cache_badge.dart';
 import '../../../shared/widgets/media_cover_image.dart';
 import '../../../shared/widgets/state_views.dart';
 
@@ -201,6 +204,7 @@ class _SourceFeedPageState extends ConsumerState<SourceFeedPage> {
     final theme = Theme.of(context);
     final colors = context.appColors;
     final source = widget.args.source;
+    final downloadGroupMap = ref.watch(downloadGroupMapProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -327,9 +331,20 @@ class _SourceFeedPageState extends ConsumerState<SourceFeedPage> {
                         delegate: SliverChildBuilderDelegate(
                           (ctx, idx) {
                             final item = _items[idx];
+                            final cacheGroup =
+                                downloadGroupMap['${source.id}::${item.id}'] ??
+                                downloadGroupMap['${item.sourceId}::${item.id}'];
                             return _ShortPosterGridCard(
                               item: item,
+                              cacheGroup: cacheGroup,
                               onTap: () => _openShortFeedAt(idx),
+                              onLongPress: () => showMediaLongPressActionSheet(
+                                context,
+                                ref: ref,
+                                source: source,
+                                item: item,
+                                onPlay: () => _openShortFeedAt(idx),
+                              ),
                             );
                           },
                           childCount: _items.length,
@@ -362,10 +377,17 @@ class _SourceFeedPageState extends ConsumerState<SourceFeedPage> {
 }
 
 class _ShortPosterGridCard extends StatelessWidget {
-  const _ShortPosterGridCard({required this.item, required this.onTap});
+  const _ShortPosterGridCard({
+    required this.item,
+    required this.onTap,
+    this.cacheGroup,
+    this.onLongPress,
+  });
 
   final MediaItem item;
   final VoidCallback onTap;
+  final MediaDownloadGroup? cacheGroup;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -374,6 +396,7 @@ class _ShortPosterGridCard extends StatelessWidget {
 
     return GestureDetector(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -392,6 +415,18 @@ class _ShortPosterGridCard extends StatelessWidget {
                     fit: BoxFit.cover,
                     placeholderIcon: Icons.movie_creation_outlined,
                   ),
+                  if (cacheGroup != null && cacheGroup!.badgeLabel.isNotEmpty)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      right: item.badge != null && item.badge!.trim().isNotEmpty
+                          ? 64
+                          : 8,
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: MediaCacheBadge(group: cacheGroup),
+                      ),
+                    ),
                   if (item.badge != null && item.badge!.trim().isNotEmpty)
                     Positioned(
                       top: 8,

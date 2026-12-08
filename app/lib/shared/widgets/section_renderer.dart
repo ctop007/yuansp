@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../app/theme/app_theme.dart';
+import '../../core/downloads/media_cache_actions.dart';
 import '../../core/navigation/app_routes.dart';
 import 'media_card.dart';
 import 'responsive_breakpoints.dart';
@@ -177,19 +179,36 @@ List<Widget> buildSectionSlivers({
               (context, index) {
                 final item = section.items[index];
                 final itemSource = sourceLookup[item.sourceId] ?? source;
-                return MediaCard(
-                  item: item,
-                  layoutHint: hint,
-                  sourceLabel: sourceLabels[item.sourceId],
-                  onTap: () => navigateByMediaItem(
-                    context,
-                    itemSource,
-                    item,
-                    section.items,
-                    moreTarget: section.moreTarget,
+                return Consumer(
+                  builder: (ctx, ref, _) => MediaCard(
+                    item: item,
+                    layoutHint: hint,
+                    sourceLabel: sourceLabels[item.sourceId],
+                    onTap: () => navigateByMediaItem(
+                      context,
+                      itemSource,
+                      item,
+                      section.items,
+                      moreTarget: section.moreTarget,
+                    ),
+                    onLongPress: item.nextTarget != null
+                        ? null
+                        : () => showMediaLongPressActionSheet(
+                              context,
+                              ref: ref,
+                              source: itemSource,
+                              item: item,
+                              onPlay: () => navigateByMediaItem(
+                                context,
+                                itemSource,
+                                item,
+                                section.items,
+                                moreTarget: section.moreTarget,
+                              ),
+                            ),
+                    onCreatorTap: () =>
+                        navigateToCreatorProfile(context, itemSource, item),
                   ),
-                  onCreatorTap: () =>
-                      navigateToCreatorProfile(context, itemSource, item),
                 );
               },
               childCount: section.items.length,
@@ -468,15 +487,32 @@ class _BannerCarouselSectionState extends State<_BannerCarouselSection> {
                     final item = widget.items[index];
                     return Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: MediaCard(
-                        item: item,
-                        layoutHint: LayoutHint.bannerCarousel,
-                        onTap: () => navigateByMediaItem(
-                          context,
-                          widget.source,
-                          item,
-                          widget.items,
-                          moreTarget: widget.moreTarget,
+                      child: Consumer(
+                        builder: (ctx, ref, _) => MediaCard(
+                          item: item,
+                          layoutHint: LayoutHint.bannerCarousel,
+                          onTap: () => navigateByMediaItem(
+                            context,
+                            widget.source,
+                            item,
+                            widget.items,
+                            moreTarget: widget.moreTarget,
+                          ),
+                          onLongPress: item.nextTarget != null
+                              ? null
+                              : () => showMediaLongPressActionSheet(
+                                    context,
+                                    ref: ref,
+                                    source: widget.source,
+                                    item: item,
+                                    onPlay: () => navigateByMediaItem(
+                                      context,
+                                      widget.source,
+                                      item,
+                                      widget.items,
+                                      moreTarget: widget.moreTarget,
+                                    ),
+                                  ),
                         ),
                       ),
                     );
@@ -616,18 +652,35 @@ class _HorizontalRailSection extends StatelessWidget {
             final item = items[index];
             return SizedBox(
               width: cardWidth,
-              child: MediaCard(
-                item: item,
-                layoutHint: LayoutHint.horizontalRail,
-                onTap: () => navigateByMediaItem(
-                  context,
-                  source,
-                  item,
-                  items,
-                  moreTarget: moreTarget,
+              child: Consumer(
+                builder: (ctx, ref, _) => MediaCard(
+                  item: item,
+                  layoutHint: LayoutHint.horizontalRail,
+                  onTap: () => navigateByMediaItem(
+                    context,
+                    source,
+                    item,
+                    items,
+                    moreTarget: moreTarget,
+                  ),
+                  onLongPress: item.nextTarget != null
+                      ? null
+                      : () => showMediaLongPressActionSheet(
+                            context,
+                            ref: ref,
+                            source: source,
+                            item: item,
+                            onPlay: () => navigateByMediaItem(
+                              context,
+                              source,
+                              item,
+                              items,
+                              moreTarget: moreTarget,
+                            ),
+                          ),
+                  onCreatorTap: () =>
+                      navigateToCreatorProfile(context, source, item),
                 ),
-                onCreatorTap: () =>
-                    navigateToCreatorProfile(context, source, item),
               ),
             );
           },
@@ -690,19 +743,36 @@ class _MasonryWaterfallGrid extends StatelessWidget {
                     builder: (context) {
                       final item = columns[c][i];
                       final itemSource = sourceLookup[item.sourceId] ?? source;
-                      return MediaCard(
-                        item: item,
-                        layoutHint: LayoutHint.waterfall,
-                        sourceLabel: sourceLabels[item.sourceId],
-                        onTap: () => navigateByMediaItem(
-                          context,
-                          itemSource,
-                          item,
-                          items,
-                          moreTarget: moreTarget,
+                      return Consumer(
+                        builder: (ctx, ref, _) => MediaCard(
+                          item: item,
+                          layoutHint: LayoutHint.waterfall,
+                          sourceLabel: sourceLabels[item.sourceId],
+                          onTap: () => navigateByMediaItem(
+                            context,
+                            itemSource,
+                            item,
+                            items,
+                            moreTarget: moreTarget,
+                          ),
+                          onLongPress: item.nextTarget != null
+                              ? null
+                              : () => showMediaLongPressActionSheet(
+                                    context,
+                                    ref: ref,
+                                    source: itemSource,
+                                    item: item,
+                                    onPlay: () => navigateByMediaItem(
+                                      context,
+                                      itemSource,
+                                      item,
+                                      items,
+                                      moreTarget: moreTarget,
+                                    ),
+                                  ),
+                          onCreatorTap: () =>
+                              navigateToCreatorProfile(context, itemSource, item),
                         ),
-                        onCreatorTap: () =>
-                            navigateToCreatorProfile(context, itemSource, item),
                       );
                     },
                   ),
@@ -746,17 +816,34 @@ class _EmbeddedGridSection extends StatelessWidget {
       itemCount: items.length,
       itemBuilder: (context, index) {
         final item = items[index];
-        return MediaCard(
-          item: item,
-          layoutHint: hint,
-          onTap: () => navigateByMediaItem(
-            context,
-            source,
-            item,
-            items,
-            moreTarget: moreTarget,
+        return Consumer(
+          builder: (ctx, ref, _) => MediaCard(
+            item: item,
+            layoutHint: hint,
+            onTap: () => navigateByMediaItem(
+              context,
+              source,
+              item,
+              items,
+              moreTarget: moreTarget,
+            ),
+            onLongPress: item.nextTarget != null
+                ? null
+                : () => showMediaLongPressActionSheet(
+                      context,
+                      ref: ref,
+                      source: source,
+                      item: item,
+                      onPlay: () => navigateByMediaItem(
+                        context,
+                        source,
+                        item,
+                        items,
+                        moreTarget: moreTarget,
+                      ),
+                    ),
+            onCreatorTap: () => navigateToCreatorProfile(context, source, item),
           ),
-          onCreatorTap: () => navigateToCreatorProfile(context, source, item),
         );
       },
     );

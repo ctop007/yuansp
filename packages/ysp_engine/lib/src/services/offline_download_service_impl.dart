@@ -17,6 +17,9 @@ import '../utils/url_template.dart';
 /// 以及 HLS `.m3u8` Master/Media Playlist 递归解析、`#EXT-X-KEY`/`#EXT-X-MAP` 本地化、
 /// `.ts` 分片并发重试下载与本地 `index.m3u8` 重写。
 class OfflineDownloadServiceImpl implements OfflineDownloadService {
+  /// 延迟解析流协议前缀（用于整部剧批量入队时先占坑排队，下载轮到该集再实时解析播放地址）。
+  static const String lazyStreamScheme = 'ysp-lazy://';
+
   OfflineDownloadServiceImpl({
     required Directory downloadRootDir,
     int maxConcurrent = 3,
@@ -24,6 +27,7 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
     List<DownloadTaskRecord> initialTasks = const [],
     Future<void> Function(DownloadTaskRecord task)? onTaskUpdated,
     Future<void> Function(String taskId)? onTaskDeleted,
+    Future<PlayableStream?> Function(DownloadTaskRecord task)? onResolveStream,
     int segmentConcurrent = 4,
     int segmentMaxRetries = 3,
     String defaultUserAgent = 'YuanSP-Downloader/2.0',
@@ -41,6 +45,7 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
         _ownsDio = dio == null,
         _onTaskUpdated = onTaskUpdated,
         _onTaskDeleted = onTaskDeleted,
+        _onResolveStream = onResolveStream,
         _segmentConcurrent = segmentConcurrent.clamp(1, 8),
         _segmentMaxRetries = segmentMaxRetries.clamp(1, 10),
         _defaultUserAgent = defaultUserAgent {
@@ -63,6 +68,8 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
   final bool _ownsDio;
   final Future<void> Function(DownloadTaskRecord task)? _onTaskUpdated;
   final Future<void> Function(String taskId)? _onTaskDeleted;
+  final Future<PlayableStream?> Function(DownloadTaskRecord task)?
+      _onResolveStream;
   final int _segmentConcurrent;
   final int _segmentMaxRetries;
   final String _defaultUserAgent;
@@ -135,6 +142,86 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
     await _persistAndNotify(record);
     _scheduleNext();
     return record;
+  }
+
+  @override
+  Future<List<DownloadTaskRecord>> enqueueBatch(
+    List<DownloadRequest> requests,
+  ) async {
+    if (_disposed) {
+      throw const YspException(YspErrorCode.cancelled, '下载服务已释放');
+    }
+    if (requests.isEmpty) return const [];
+
+    final baseTime = DateTime.now();
+    final batchResults = <DownloadTaskRecord>[];
+    final newlyCreated = <DownloadTaskRecord>[];
+    final toPersist = <DownloadTaskRecord>[];
+
+    for (var i = 0; i < requests.length; i++) {
+      final request = requests[i];
+      final taskId = _buildTaskId(
+        request.sourceId,
+        request.videoId,
+        request.episodeId,
+      );
+      _requestCache[taskId] = request;
+
+      final existingIdx = _tasks.indexWhere((t) => t.taskId == taskId);
+      if (existingIdx >= 0) {
+        final existing = _tasks[existingIdx];
+        if (existing.status == DownloadStatus.completed &&
+            existing.localPath != null &&
+            await File(existing.localPath!).exists()) {
+          batchResults.add(existing);
+          continue;
+        }
+        if (existing.status == DownloadStatus.queued ||
+            existing.status == DownloadStatus.downloading) {
+          batchResults.add(existing);
+          continue;
+        }
+        final reset = existing.copyWith(
+          sourceUrl: request.stream.url.isNotEmpty ? request.stream.url : null,
+          status: DownloadStatus.queued,
+          errorMessage: null,
+        );
+        _tasks[existingIdx] = reset;
+        toPersist.add(reset);
+        batchResults.add(reset);
+        continue;
+      }
+
+      // 保持同批任务拥有严格单调递增的时间戳，确保按第 1 集 -> 第 N 集正序缓存
+      final record = DownloadTaskRecord(
+        taskId: taskId,
+        sourceId: request.sourceId,
+        videoId: request.videoId,
+        episodeId: request.episodeId,
+        title: request.title,
+        episodeTitle: request.episodeTitle,
+        coverUrl: request.coverUrl,
+        sourceUrl: request.stream.url,
+        status: DownloadStatus.queued,
+        createdAt: baseTime.add(Duration(milliseconds: i)),
+      );
+      newlyCreated.add(record);
+      toPersist.add(record);
+      batchResults.add(record);
+    }
+
+    if (newlyCreated.isNotEmpty) {
+      _tasks.insertAll(0, newlyCreated);
+    }
+
+    _emitTasks();
+    if (_onTaskUpdated != null) {
+      for (final record in toPersist) {
+        await _onTaskUpdated(record);
+      }
+    }
+    _scheduleNext();
+    return batchResults;
   }
 
   @override
@@ -222,6 +309,16 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
 
   @override
   Future<void> pauseAll() async {
+    // 先把所有未开始下载的排队任务置为暂停，防止暂停当前下载时误触发后续任务抢跑
+    for (var i = 0; i < _tasks.length; i++) {
+      final t = _tasks[i];
+      if (t.status == DownloadStatus.queued && !_activeIds.contains(t.taskId)) {
+        final next = t.copyWith(status: DownloadStatus.paused, errorMessage: null);
+        _tasks[i] = next;
+        await _onTaskUpdated?.call(next);
+      }
+    }
+    _emitTasks();
     for (final task in List<DownloadTaskRecord>.from(_tasks)) {
       if (task.status == DownloadStatus.downloading ||
           task.status == DownloadStatus.queued) {
@@ -232,12 +329,138 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
 
   @override
   Future<void> resumeAll() async {
-    for (final task in List<DownloadTaskRecord>.from(_tasks)) {
-      if (task.status == DownloadStatus.paused ||
-          task.status == DownloadStatus.failed) {
-        await resume(task.taskId);
+    final candidates = _tasks
+        .where(
+          (t) =>
+              t.status == DownloadStatus.paused ||
+              t.status == DownloadStatus.failed,
+        )
+        .toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    for (final task in candidates) {
+      await resume(task.taskId);
+    }
+  }
+
+  @override
+  Future<void> pauseGroup(String sourceId, String videoId) async {
+    // 先暂停同剧未抢占线程的 queued 任务，再中止正在下载的任务
+    for (var i = 0; i < _tasks.length; i++) {
+      final t = _tasks[i];
+      if (t.sourceId == sourceId &&
+          t.videoId == videoId &&
+          t.status == DownloadStatus.queued &&
+          !_activeIds.contains(t.taskId)) {
+        final next = t.copyWith(status: DownloadStatus.paused, errorMessage: null);
+        _tasks[i] = next;
+        await _onTaskUpdated?.call(next);
       }
     }
+    _emitTasks();
+    final activeOrQueued = _tasks
+        .where(
+          (t) =>
+              t.sourceId == sourceId &&
+              t.videoId == videoId &&
+              (t.status == DownloadStatus.downloading ||
+                  t.status == DownloadStatus.queued),
+        )
+        .toList();
+    for (final task in activeOrQueued) {
+      await pause(task.taskId);
+    }
+  }
+
+  @override
+  Future<void> resumeGroup(String sourceId, String videoId) async {
+    final targets = _tasks
+        .where(
+          (t) =>
+              t.sourceId == sourceId &&
+              t.videoId == videoId &&
+              (t.status == DownloadStatus.paused ||
+                  t.status == DownloadStatus.failed),
+        )
+        .toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    if (targets.isEmpty) return;
+
+    final targetIds = targets.map((e) => e.taskId).toSet();
+    final toPersist = <DownloadTaskRecord>[];
+    for (var i = 0; i < _tasks.length; i++) {
+      final t = _tasks[i];
+      if (targetIds.contains(t.taskId)) {
+        final next = t.copyWith(status: DownloadStatus.queued, errorMessage: null);
+        _tasks[i] = next;
+        toPersist.add(next);
+      }
+    }
+    _emitTasks();
+    if (_onTaskUpdated != null) {
+      for (final record in toPersist) {
+        await _onTaskUpdated(record);
+      }
+    }
+    _scheduleNext();
+  }
+
+  @override
+  Future<void> deleteGroup(
+    String sourceId,
+    String videoId, {
+    bool deleteFiles = true,
+  }) async {
+    final targets = _tasks
+        .where((t) => t.sourceId == sourceId && t.videoId == videoId)
+        .toList();
+    if (targets.isEmpty) return;
+
+    final futures = <Future<void>>[];
+    for (final task in targets) {
+      final token = _activeCancelTokens.remove(task.taskId);
+      if (token != null && !token.isCancelled) {
+        token.cancel('整剧缓存任务已被删除');
+      }
+      final activeFuture = _activeFutures[task.taskId];
+      if (activeFuture != null) {
+        futures.add(activeFuture.catchError((_) {}));
+      }
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+    }
+
+    final targetIds = targets.map((e) => e.taskId).toSet();
+    _activeIds.removeAll(targetIds);
+    for (final id in targetIds) {
+      _requestCache.remove(id);
+    }
+    _tasks.removeWhere((t) => targetIds.contains(t.taskId));
+    _emitTasks();
+
+    for (final task in targets) {
+      if (_onTaskDeleted != null) {
+        await _onTaskDeleted(task.taskId);
+      }
+      if (deleteFiles) {
+        final taskDir = Directory(_taskDirPath(task.taskId));
+        if (await taskDir.exists()) {
+          try {
+            await taskDir.delete(recursive: true);
+          } on FileSystemException {
+            // 忽略文件占用错误
+          }
+        }
+      }
+    }
+    _scheduleNext();
+  }
+
+  @override
+  List<DownloadTaskRecord> getTasksForMedia(String sourceId, String videoId) {
+    return _tasks
+        .where((t) => t.sourceId == sourceId && t.videoId == videoId)
+        .toList(growable: false);
   }
 
   @override
@@ -274,12 +497,39 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
     String videoId, {
     String? episodeId,
   }) {
-    final expectedId = _buildTaskId(sourceId, videoId, episodeId ?? '');
+    if (episodeId != null && episodeId.isNotEmpty) {
+      final expectedId = _buildTaskId(sourceId, videoId, episodeId);
+      for (final task in _tasks) {
+        final exactMatched = task.taskId == expectedId ||
+            (task.sourceId == sourceId &&
+                task.videoId == videoId &&
+                task.episodeId == episodeId);
+        if (exactMatched &&
+            task.status == DownloadStatus.completed &&
+            task.localPath != null &&
+            File(task.localPath!).existsSync()) {
+          return task.localPath;
+        }
+      }
+      // 仅当该影片只有唯一单集已完成且无特定 episodeId（兼容早期无分集视频）时回退
+      final mediaTasks = _tasks
+          .where((t) => t.sourceId == sourceId && t.videoId == videoId)
+          .toList();
+      if (mediaTasks.length == 1) {
+        final single = mediaTasks.first;
+        if ((single.episodeId.isEmpty || single.episodeId == videoId) &&
+            single.status == DownloadStatus.completed &&
+            single.localPath != null &&
+            File(single.localPath!).existsSync()) {
+          return single.localPath;
+        }
+      }
+      return null;
+    }
+
     for (final task in _tasks) {
-      final matched = (episodeId != null)
-          ? task.taskId == expectedId
-          : (task.sourceId == sourceId && task.videoId == videoId);
-      if (matched &&
+      if (task.sourceId == sourceId &&
+          task.videoId == videoId &&
           task.status == DownloadStatus.completed &&
           task.localPath != null &&
           File(task.localPath!).existsSync()) {
@@ -315,17 +565,23 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
   void _scheduleNext() {
     if (_disposed) return;
     while (_activeIds.length < _maxConcurrent) {
-      final nextIdx = _tasks.indexWhere(
-        (t) =>
-            t.status == DownloadStatus.queued &&
-            !_activeIds.contains(t.taskId),
-      );
-      if (nextIdx < 0) break;
+      DownloadTaskRecord? nextTask;
+      for (final candidate in _tasks) {
+        if (candidate.status != DownloadStatus.queued ||
+            _activeIds.contains(candidate.taskId)) {
+          continue;
+        }
+        // 按创建时间升序优先调度，确保整部剧集严格从第 1 集开始依次向后缓存
+        if (nextTask == null ||
+            candidate.createdAt.isBefore(nextTask.createdAt)) {
+          nextTask = candidate;
+        }
+      }
+      if (nextTask == null) break;
 
-      final task = _tasks[nextIdx];
-      _activeIds.add(task.taskId);
-      final future = _runTask(task.taskId);
-      _activeFutures[task.taskId] = future;
+      _activeIds.add(nextTask.taskId);
+      final future = _runTask(nextTask.taskId);
+      _activeFutures[nextTask.taskId] = future;
       unawaited(future);
     }
   }
@@ -335,12 +591,13 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
     _activeCancelTokens[taskId] = cancelToken;
 
     try {
-      final current = _findTask(taskId);
+      var current = _findTask(taskId);
       if (current == null || current.status == DownloadStatus.paused) {
         return;
       }
 
-      final request = _requestCache[taskId] ??
+      final hadCachedRequest = _requestCache.containsKey(taskId);
+      var request = _requestCache[taskId] ??
           DownloadRequest(
             sourceId: current.sourceId,
             videoId: current.videoId,
@@ -359,30 +616,102 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
         errorMessage: null,
       );
       await _updateTask(downloading);
+      current = downloading;
+
+      // 延迟解析占位流（ysp-lazy://）或重启恢复丢失运行时请求头时，实时调用源引擎解析播放流
+      final resolver = _onResolveStream;
+      final isLazy = request.stream.url.isEmpty ||
+          request.stream.url.startsWith(lazyStreamScheme);
+      if ((isLazy || !hadCachedRequest) && resolver != null) {
+        final freshStream = await resolver(current);
+        if (cancelToken.isCancelled ||
+            _findTask(taskId)?.status == DownloadStatus.paused) {
+          return;
+        }
+        if (freshStream != null && freshStream.url.trim().isNotEmpty) {
+          request = DownloadRequest(
+            sourceId: current.sourceId,
+            videoId: current.videoId,
+            episodeId: current.episodeId,
+            title: current.title,
+            episodeTitle: current.episodeTitle,
+            coverUrl: current.coverUrl,
+            stream: freshStream,
+          );
+          _requestCache[taskId] = request;
+          final refreshedRecord = current.copyWith(
+            sourceUrl: freshStream.url,
+            status: DownloadStatus.downloading,
+            errorMessage: null,
+          );
+          await _updateTask(refreshedRecord);
+          current = refreshedRecord;
+        } else if (isLazy) {
+          throw StateError('暂未解析到有效可下载流地址');
+        }
+      } else if (isLazy) {
+        throw StateError('未配置流解析回调，无法解析延迟下载任务');
+      }
 
       final taskDir = Directory(_taskDirPath(taskId));
       if (!await taskDir.exists()) {
         await taskDir.create(recursive: true);
       }
 
-      final isHls = request.stream.format == StreamFormat.hls ||
-          request.stream.url.toLowerCase().contains('.m3u8');
+      Future<String> attemptDownload(PlayableStream activeStream) async {
+        final isHls = activeStream.format == StreamFormat.hls ||
+            activeStream.url.toLowerCase().contains('.m3u8');
+        if (isHls) {
+          return _downloadHlsStream(
+            taskId,
+            activeStream,
+            taskDir,
+            cancelToken,
+          );
+        }
+        return _downloadMp4WithResume(
+          taskId,
+          activeStream,
+          taskDir,
+          cancelToken,
+        );
+      }
 
-      final String finalLocalPath;
-      if (isHls) {
-        finalLocalPath = await _downloadHlsStream(
-          taskId,
-          request.stream,
-          taskDir,
-          cancelToken,
+      String finalLocalPath;
+      try {
+        finalLocalPath = await attemptDownload(request.stream);
+      } on _HttpStatusException catch (httpErr) {
+        // 遇到 401/403/410 疑似临时鉴权签名过期，尝试重新解析最新流地址再重试一次
+        final shouldRefresh = (httpErr.statusCode == 401 ||
+                httpErr.statusCode == 403 ||
+                httpErr.statusCode == 410) &&
+            resolver != null &&
+            !cancelToken.isCancelled;
+        if (!shouldRefresh) rethrow;
+
+        final latestForRefresh = _findTask(taskId) ?? current;
+        final renewedStream = await resolver(latestForRefresh);
+        if (cancelToken.isCancelled ||
+            _findTask(taskId)?.status == DownloadStatus.paused) {
+          return;
+        }
+        if (renewedStream == null || renewedStream.url.trim().isEmpty) {
+          rethrow;
+        }
+        request = DownloadRequest(
+          sourceId: latestForRefresh.sourceId,
+          videoId: latestForRefresh.videoId,
+          episodeId: latestForRefresh.episodeId,
+          title: latestForRefresh.title,
+          episodeTitle: latestForRefresh.episodeTitle,
+          coverUrl: latestForRefresh.coverUrl,
+          stream: renewedStream,
         );
-      } else {
-        finalLocalPath = await _downloadMp4WithResume(
-          taskId,
-          request.stream,
-          taskDir,
-          cancelToken,
+        _requestCache[taskId] = request;
+        await _updateTask(
+          latestForRefresh.copyWith(sourceUrl: renewedStream.url),
         );
+        finalLocalPath = await attemptDownload(renewedStream);
       }
 
       final latest = _findTask(taskId);
@@ -464,7 +793,7 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
     }
 
     if (status < 200 || status >= 300 || resp.data == null) {
-      throw StateError('下载失败，HTTP 状态码: $status');
+      throw _HttpStatusException(status, '下载失败，HTTP 状态码: $status');
     }
 
     final isPartial = status == 206;
@@ -857,7 +1186,12 @@ class OfflineDownloadServiceImpl implements OfflineDownloadService {
         if (status >= 200 && status < 300 && resp.data != null) {
           return Uint8List.fromList(resp.data!);
         }
+        if (status == 401 || status == 403 || status == 410) {
+          throw _HttpStatusException(status, '下载资源鉴权失败 ($url): HTTP $status');
+        }
         lastErr = StateError('HTTP 状态码 $status');
+      } on _HttpStatusException {
+        rethrow;
       } on DioException catch (e) {
         if (CancelToken.isCancel(e) || cancelToken.isCancelled) {
           throw const _TaskCancelledException();
@@ -948,4 +1282,13 @@ class _ResolvedM3u8 {
 
 class _TaskCancelledException implements Exception {
   const _TaskCancelledException();
+}
+
+class _HttpStatusException implements Exception {
+  const _HttpStatusException(this.statusCode, this.message);
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => message;
 }

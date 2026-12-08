@@ -423,6 +423,142 @@ seg_1.ts
         equals(seg1Bytes),
       );
     });
+
+    test('支持 enqueueBatch 整剧正序入队、ysp-lazy 延迟解析、403 自动刷新与分组管理及精确分集缓存匹配', () async {
+      final resolvedOrder = <String>[];
+      var expireEp1Once = true;
+
+      mockServer.listen((req) async {
+        final path = req.uri.path;
+        if (path == '/ep1_expired.mp4' && expireEp1Once) {
+          expireEp1Once = false;
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+        if (path.endsWith('.mp4')) {
+          final bytes = utf8.encode('DATA_$path');
+          req.response.headers.set(
+            HttpHeaders.contentLengthHeader,
+            '${bytes.length}',
+          );
+          req.response.add(bytes);
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      });
+
+      final downloader = OfflineDownloadServiceImpl(
+        downloadRootDir: downloadRoot,
+        maxConcurrent: 1,
+        onResolveStream: (task) async {
+          resolvedOrder.add(task.episodeId);
+          if (task.episodeId == 'ep_1' && expireEp1Once) {
+            return PlayableStream(
+              url: '$baseUrl/ep1_expired.mp4',
+              format: StreamFormat.mp4,
+            );
+          }
+          return PlayableStream(
+            url: '$baseUrl/${task.episodeId}.mp4',
+            format: StreamFormat.mp4,
+          );
+        },
+      );
+      addTearDown(downloader.dispose);
+
+      // 另一部不相关剧集，用于验证 pauseGroup / deleteGroup 隔离性
+      await downloader.enqueue(
+        DownloadRequest(
+          sourceId: 's_other',
+          videoId: 'v_other',
+          episodeId: 'other_ep1',
+          title: '其他影片',
+          stream: PlayableStream(
+            url: '$baseUrl/other_ep1.mp4',
+            format: StreamFormat.mp4,
+          ),
+        ),
+      );
+
+      final batchDone = downloader.tasksStream.firstWhere(
+        (list) {
+          final d1Tasks =
+              list.where((t) => t.sourceId == 's1' && t.videoId == 'drama_1');
+          return d1Tasks.length == 3 &&
+              d1Tasks.every((t) => t.status == DownloadStatus.completed);
+        },
+      );
+
+      await downloader.enqueueBatch([
+        const DownloadRequest(
+          sourceId: 's1',
+          videoId: 'drama_1',
+          episodeId: 'ep_1',
+          title: '整剧测试',
+          episodeTitle: '第1集',
+          stream: PlayableStream(
+            url: '${OfflineDownloadServiceImpl.lazyStreamScheme}ep_1',
+          ),
+        ),
+        const DownloadRequest(
+          sourceId: 's1',
+          videoId: 'drama_1',
+          episodeId: 'ep_2',
+          title: '整剧测试',
+          episodeTitle: '第2集',
+          stream: PlayableStream(
+            url: '${OfflineDownloadServiceImpl.lazyStreamScheme}ep_2',
+          ),
+        ),
+        const DownloadRequest(
+          sourceId: 's1',
+          videoId: 'drama_1',
+          episodeId: 'ep_3',
+          title: '整剧测试',
+          episodeTitle: '第3集',
+          stream: PlayableStream(
+            url: '${OfflineDownloadServiceImpl.lazyStreamScheme}ep_3',
+          ),
+        ),
+      ]);
+
+      await batchDone.timeout(const Duration(seconds: 5));
+
+      // 验证第1集经历过一次 403 刷新后，整体按 ep_1 -> ep_2 -> ep_3 正序解析缓存
+      expect(resolvedOrder, equals(['ep_1', 'ep_1', 'ep_2', 'ep_3']));
+
+      // 验证精确分集缓存路径匹配，不存在的 ep_4 绝不能误匹配
+      final ep1Local = downloader.getCompletedLocalPath(
+        's1',
+        'drama_1',
+        episodeId: 'ep_1',
+      );
+      final ep2Local = downloader.getCompletedLocalPath(
+        's1',
+        'drama_1',
+        episodeId: 'ep_2',
+      );
+      final ep4Local = downloader.getCompletedLocalPath(
+        's1',
+        'drama_1',
+        episodeId: 'ep_4',
+      );
+      expect(ep1Local, isNotNull);
+      expect(ep2Local, isNotNull);
+      expect(ep1Local, isNot(equals(ep2Local)));
+      expect(ep4Local, isNull);
+
+      expect(downloader.getTasksForMedia('s1', 'drama_1').length, equals(3));
+
+      // 验证 deleteGroup 仅移除目标剧且不误删其他剧
+      await downloader.deleteGroup('s1', 'drama_1', deleteFiles: true);
+      expect(downloader.getTasksForMedia('s1', 'drama_1'), isEmpty);
+      expect(downloader.getTasksForMedia('s_other', 'v_other').length, equals(1));
+      expect(await File(ep1Local!).exists(), isFalse);
+    });
   });
 
   group('DlnaCastServiceImpl SSDP 解析与 SOAP 控屏测试', () {

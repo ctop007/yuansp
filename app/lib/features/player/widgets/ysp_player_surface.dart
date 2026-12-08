@@ -378,6 +378,7 @@ class YspPlayerController extends ChangeNotifier {
     String? videoId,
     String? episodeId,
     bool preferOfflineCache = true,
+    bool forceLocalCache = false,
     LocalMediaProxyServer? proxyServer,
     OfflineDownloadService? downloadService,
     int streamIndex = 0,
@@ -392,7 +393,7 @@ class YspPlayerController extends ChangeNotifier {
     _errorMessage = null;
     _outroTriggeredForCurrent = false;
     _completionNotified = false;
-    _usingLocalCache = false;
+    _usingLocalCache = forceLocalCache;
     _position = Duration.zero;
     _duration = Duration.zero;
     _buffer = Duration.zero;
@@ -411,7 +412,8 @@ class YspPlayerController extends ChangeNotifier {
     var headers = Map<String, String>.from(targetStream.headers);
 
     // 1. 若开启优先离线缓存，尝试命中已完成下载的本地媒体文件
-    if (preferOfflineCache &&
+    if (!_usingLocalCache &&
+        preferOfflineCache &&
         downloadService != null &&
         sourceId != null &&
         videoId != null) {
@@ -488,7 +490,7 @@ class YspPlayerController extends ChangeNotifier {
     final finalIsHttp =
         lowerFinalUrl.startsWith('http://') || lowerFinalUrl.startsWith('https://');
 
-    if (_shouldUseNativePlayer(rawOriginalUrl, targetStream.format)) {
+    if (_shouldUseNativePlayer(playUrl, targetStream.format)) {
       await _openWithNativePlayer(
         seq: seq,
         playUrl: playUrl,

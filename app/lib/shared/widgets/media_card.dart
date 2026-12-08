@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../app/theme/app_theme.dart';
+import '../../core/downloads/download_models.dart';
+import '../../core/providers/app_providers.dart';
+import 'media_cache_badge.dart';
 import 'media_cover_image.dart';
 
-/// 通用媒体内容卡片组件（全面适配 7 种 LayoutHint 语义化排版）。
-class MediaCard extends StatefulWidget {
+/// 通用媒体内容卡片组件（全面适配 7 种 LayoutHint 语义化排版，并自动显示本地缓存状态标识）。
+class MediaCard extends ConsumerStatefulWidget {
   const MediaCard({
     super.key,
     required this.item,
@@ -15,6 +19,7 @@ class MediaCard extends StatefulWidget {
     this.onLongPress,
     this.sourceLabel,
     this.expandCoverInGrid = true,
+    this.cacheGroup,
   });
 
   /// 视频条目数据模型。
@@ -38,29 +43,42 @@ class MediaCard extends StatefulWidget {
   /// 在固定高度网格中是否使用 Expanded 撑开封面区域以防止溢出。
   final bool expandCoverInGrid;
 
+  /// 可选外部传入的缓存分组信息（未传时自动根据 sourceId::id 订阅状态）。
+  final MediaDownloadGroup? cacheGroup;
+
   @override
-  State<MediaCard> createState() => _MediaCardState();
+  ConsumerState<MediaCard> createState() => _MediaCardState();
 }
 
-class _MediaCardState extends State<MediaCard> {
+class _MediaCardState extends ConsumerState<MediaCard> {
   bool _hovered = false;
+
+  MediaDownloadGroup? _resolveCacheGroup() {
+    if (widget.cacheGroup != null) return widget.cacheGroup;
+    final map = ref.watch(downloadGroupMapProvider);
+    final exactKey = '${widget.item.sourceId}::${widget.item.id}';
+    return map[exactKey];
+  }
 
   @override
   Widget build(BuildContext context) {
+    final cacheGroup = _resolveCacheGroup();
     final child = switch (widget.layoutHint) {
-      LayoutHint.bannerCarousel => _buildBannerCard(context),
-      LayoutHint.shortFeed => _buildShortFeedCard(context),
-      LayoutHint.compactList => _buildCompactListCard(context),
-      LayoutHint.waterfall => _buildWaterfallCard(context),
+      LayoutHint.bannerCarousel => _buildBannerCard(context, cacheGroup),
+      LayoutHint.shortFeed => _buildShortFeedCard(context, cacheGroup),
+      LayoutHint.compactList => _buildCompactListCard(context, cacheGroup),
+      LayoutHint.waterfall => _buildWaterfallCard(context, cacheGroup),
       LayoutHint.landscapeGrid => _buildStandardGridCard(
         context,
         aspectRatio: 16 / 9,
+        cacheGroup: cacheGroup,
       ),
       LayoutHint.posterGrid ||
       LayoutHint.horizontalRail =>
         _buildStandardGridCard(
           context,
           aspectRatio: 0.67,
+          cacheGroup: cacheGroup,
         ),
     };
 
@@ -76,6 +94,7 @@ class _MediaCardState extends State<MediaCard> {
   Widget _buildStandardGridCard(
     BuildContext context, {
     required double aspectRatio,
+    MediaDownloadGroup? cacheGroup,
   }) {
     final theme = Theme.of(context);
     final colors = context.appColors;
@@ -87,6 +106,7 @@ class _MediaCardState extends State<MediaCard> {
       item: item,
       borderRadius: BorderRadius.circular(14),
       hovered: _hovered,
+      cacheGroup: cacheGroup,
       topLeftLabel: item.badge,
       topRightLabel: widget.sourceLabel,
       bottomLeftLabel: item.updatedAt ?? (durationLabel != null && item.score != null ? durationLabel : null),
@@ -146,7 +166,10 @@ class _MediaCardState extends State<MediaCard> {
   }
 
   /// 构建瀑布流自适应高度卡片。
-  Widget _buildWaterfallCard(BuildContext context) {
+  Widget _buildWaterfallCard(
+    BuildContext context,
+    MediaDownloadGroup? cacheGroup,
+  ) {
     final theme = Theme.of(context);
     final colors = context.appColors;
     final item = widget.item;
@@ -176,6 +199,7 @@ class _MediaCardState extends State<MediaCard> {
                 item: item,
                 borderRadius: BorderRadius.zero,
                 hovered: _hovered,
+                cacheGroup: cacheGroup,
                 topLeftLabel: item.badge,
                 topRightLabel: widget.sourceLabel,
                 bottomRightLabel: durationLabel ?? item.score,
@@ -227,7 +251,10 @@ class _MediaCardState extends State<MediaCard> {
   }
 
   /// 构建顶部轮播焦点横幅卡片。
-  Widget _buildBannerCard(BuildContext context) {
+  Widget _buildBannerCard(
+    BuildContext context,
+    MediaDownloadGroup? cacheGroup,
+  ) {
     final theme = Theme.of(context);
     final item = widget.item;
     final sub = item.summary?.trim().isNotEmpty == true
@@ -268,13 +295,20 @@ class _MediaCardState extends State<MediaCard> {
                   ),
                 ),
               ),
-              if (item.badge != null || widget.sourceLabel != null)
+              if ((cacheGroup != null && cacheGroup.badgeLabel.isNotEmpty) ||
+                  item.badge != null ||
+                  widget.sourceLabel != null)
                 Positioned(
                   top: 12,
                   left: 12,
                   right: 12,
                   child: Row(
                     children: [
+                      if (cacheGroup != null &&
+                          cacheGroup.badgeLabel.isNotEmpty) ...[
+                        MediaCacheBadge(group: cacheGroup),
+                        const SizedBox(width: 6),
+                      ],
                       if (item.badge != null && item.badge!.isNotEmpty)
                         _OverlayPill(
                           text: item.badge!,
@@ -352,7 +386,10 @@ class _MediaCardState extends State<MediaCard> {
   }
 
   /// 构建竖屏短视频沉浸卡片（底部含作者信息与点赞数）。
-  Widget _buildShortFeedCard(BuildContext context) {
+  Widget _buildShortFeedCard(
+    BuildContext context,
+    MediaDownloadGroup? cacheGroup,
+  ) {
     final item = widget.item;
     final durationLabel = _resolveDurationText(item);
 
@@ -390,15 +427,23 @@ class _MediaCardState extends State<MediaCard> {
                   ),
                 ),
               ),
-              if (item.badge != null || durationLabel != null || widget.sourceLabel != null)
+              if ((cacheGroup != null && cacheGroup.badgeLabel.isNotEmpty) ||
+                  item.badge != null ||
+                  durationLabel != null ||
+                  widget.sourceLabel != null)
                 Positioned(
                   top: 8,
                   left: 8,
                   right: 8,
                   child: Row(
                     children: [
+                      if (cacheGroup != null &&
+                          cacheGroup.badgeLabel.isNotEmpty) ...[
+                        MediaCacheBadge(group: cacheGroup),
+                        const SizedBox(width: 4),
+                      ],
                       if (item.badge != null && item.badge!.isNotEmpty)
-                        _OverlayPill(text: item.badge!),
+                        Flexible(child: _OverlayPill(text: item.badge!)),
                       const Spacer(),
                       if (widget.sourceLabel != null)
                         _OverlayPill(text: widget.sourceLabel!)
@@ -443,7 +488,10 @@ class _MediaCardState extends State<MediaCard> {
   }
 
   /// 构建紧凑列表条目卡片。
-  Widget _buildCompactListCard(BuildContext context) {
+  Widget _buildCompactListCard(
+    BuildContext context,
+    MediaDownloadGroup? cacheGroup,
+  ) {
     final theme = Theme.of(context);
     final colors = context.appColors;
     final item = widget.item;
@@ -474,6 +522,8 @@ class _MediaCardState extends State<MediaCard> {
                   item: item,
                   borderRadius: BorderRadius.circular(10),
                   hovered: _hovered,
+                  cacheGroup: cacheGroup,
+                  compactCacheBadge: true,
                   topLeftLabel: item.badge,
                   bottomRightLabel: durationLabel,
                 ),
@@ -599,12 +649,14 @@ class _MediaCardState extends State<MediaCard> {
   }
 }
 
-/// 封面图层（含悬浮微缩放、角标、评分与底部柔和渐变）。
+/// 封面图层（含悬浮微缩放、角标、缓存状态徽标、评分与底部柔和渐变）。
 class _CoverFrame extends StatelessWidget {
   const _CoverFrame({
     required this.item,
     required this.borderRadius,
     required this.hovered,
+    this.cacheGroup,
+    this.compactCacheBadge = false,
     this.topLeftLabel,
     this.topRightLabel,
     this.bottomLeftLabel,
@@ -615,6 +667,8 @@ class _CoverFrame extends StatelessWidget {
   final MediaItem item;
   final BorderRadius borderRadius;
   final bool hovered;
+  final MediaDownloadGroup? cacheGroup;
+  final bool compactCacheBadge;
   final String? topLeftLabel;
   final String? topRightLabel;
   final String? bottomLeftLabel;
@@ -624,6 +678,8 @@ class _CoverFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final hasCacheBadge =
+        cacheGroup != null && cacheGroup!.badgeLabel.isNotEmpty;
     final hasBottomMeta =
         (bottomLeftLabel?.isNotEmpty ?? false) ||
         (bottomRightLabel?.isNotEmpty ?? false);
@@ -661,7 +717,8 @@ class _CoverFrame extends StatelessWidget {
                 ),
               ),
             ),
-          if ((topLeftLabel?.isNotEmpty ?? false) ||
+          if (hasCacheBadge ||
+              (topLeftLabel?.isNotEmpty ?? false) ||
               (topRightLabel?.isNotEmpty ?? false))
             Positioned(
               top: 7,
@@ -669,6 +726,17 @@ class _CoverFrame extends StatelessWidget {
               right: 7,
               child: Row(
                 children: [
+                  if (hasCacheBadge) ...[
+                    Flexible(
+                      child: MediaCacheBadge(
+                        group: cacheGroup,
+                        compact: compactCacheBadge,
+                      ),
+                    ),
+                    if ((topLeftLabel?.isNotEmpty ?? false) ||
+                        (topRightLabel?.isNotEmpty ?? false))
+                      const SizedBox(width: 4),
+                  ],
                   if (topLeftLabel != null && topLeftLabel!.isNotEmpty)
                     Flexible(
                       child: _OverlayPill(

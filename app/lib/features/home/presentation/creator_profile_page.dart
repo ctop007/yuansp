@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../../app/theme/app_theme.dart';
+import '../../../core/downloads/media_cache_actions.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../shared/widgets/media_card.dart';
@@ -278,6 +279,20 @@ class _CreatorProfilePageState extends ConsumerState<CreatorProfilePage> {
                               item,
                               _works,
                             ),
+                            onLongPress: item.nextTarget != null
+                                ? null
+                                : () => showMediaLongPressActionSheet(
+                                      context,
+                                      ref: ref,
+                                      source: widget.args.source,
+                                      item: item,
+                                      onPlay: () => navigateByMediaItem(
+                                        context,
+                                        widget.args.source,
+                                        item,
+                                        _works,
+                                      ),
+                                    ),
                           );
                         },
                       ),

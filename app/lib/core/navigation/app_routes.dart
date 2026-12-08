@@ -129,6 +129,8 @@ class ShortFeedRouteArgs {
     this.moreTarget,
     this.isLocalFeed = false,
     this.initialPositionMs = 0,
+    this.initialEpisodeId,
+    this.preloadedDetail,
   });
 
   /// 所属源清单；本地播放队列为 null 时自动使用默认本地源标识。
@@ -148,6 +150,12 @@ class ShortFeedRouteArgs {
 
   /// 首条视频续播起始毫秒数。
   final int initialPositionMs;
+
+  /// 初始指定的剧集 ID（供从下载管理分集点击或续播时直接定位）。
+  final String? initialEpisodeId;
+
+  /// 预装载的剧集详情（供离线模式下无需网络即可呈现分集选集与连播）。
+  final VideoDetail? preloadedDetail;
 }
 
 /// 二级标签 / 专题列表页传参。

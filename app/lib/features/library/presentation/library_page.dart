@@ -7,8 +7,10 @@ import 'package:ysp_protocol/ysp_protocol.dart';
 
 import '../../../app/theme/app_theme.dart';
 import '../../../core/database/app_database.dart';
+import '../../../core/downloads/download_models.dart';
 import '../../../core/navigation/app_routes.dart';
 import '../../../core/providers/app_providers.dart';
+import '../../../shared/widgets/media_cache_badge.dart';
 import '../../../shared/widgets/media_cover_image.dart';
 import '../../../shared/widgets/state_views.dart';
 
@@ -22,6 +24,7 @@ class LibraryPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final historiesAsync = ref.watch(watchHistoriesProvider);
+    final downloadGroupMap = ref.watch(downloadGroupMapProvider);
     final allSources =
         ref.watch(allInstalledSourcesProvider).value ??
         const <InstalledSourceEntry>[];
@@ -117,6 +120,8 @@ class LibraryPage extends ConsumerWidget {
                             child: _HistoryItemCard(
                               record: record,
                               coverResource: item.cover,
+                              cacheGroup:
+                                  downloadGroupMap['${record.sourceId}::${record.videoId}'],
                               sourceName: record.sourceId == 'local.device'
                                   ? '本地视频'
                                   : (sourceEntry?.manifest.name ??
@@ -261,6 +266,7 @@ class _HistoryItemCard extends StatelessWidget {
   const _HistoryItemCard({
     required this.record,
     required this.coverResource,
+    this.cacheGroup,
     required this.sourceName,
     required this.onTap,
     required this.onDelete,
@@ -268,6 +274,7 @@ class _HistoryItemCard extends StatelessWidget {
 
   final WatchHistory record;
   final MediaResource? coverResource;
+  final MediaDownloadGroup? cacheGroup;
   final String sourceName;
   final VoidCallback onTap;
   final VoidCallback onDelete;
@@ -309,6 +316,20 @@ class _HistoryItemCard extends StatelessWidget {
                         url: coverResource == null ? record.coverUrl : null,
                         fit: BoxFit.cover,
                       ),
+                      if (cacheGroup != null &&
+                          cacheGroup!.badgeLabel.isNotEmpty)
+                        Positioned(
+                          top: 4,
+                          left: 4,
+                          right: 4,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: MediaCacheBadge(
+                              group: cacheGroup,
+                              compact: true,
+                            ),
+                          ),
+                        ),
                       Center(
                         child: Container(
                           width: 28,

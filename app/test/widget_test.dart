@@ -16,9 +16,12 @@ import 'package:ysp_proxy/ysp_proxy.dart';
 
 import 'package:yuansp_app/app/app.dart';
 import 'package:yuansp_app/core/database/app_database.dart';
+import 'package:yuansp_app/core/downloads/download_models.dart';
 import 'package:yuansp_app/core/network/ysp_network_image.dart';
 import 'package:yuansp_app/core/providers/app_providers.dart';
 import 'package:yuansp_app/core/storage/device_storage_service.dart';
+import 'package:yuansp_app/features/toolbox/presentation/toolbox_page.dart';
+import 'package:yuansp_app/shared/widgets/episode_flow_chips.dart';
 import 'package:yuansp_app/shared/widgets/media_cover_image.dart';
 
 /// 用于 Widget 测试的隔离本地存储服务桩实现（避免触碰宿主机文件系统）。
@@ -322,6 +325,163 @@ void main() {
           }
         });
       }
+    });
+
+    test('download_models 智能识别剧集序号并正确按剧集聚合与计算进度', () {
+      expect(extractEpisodeOrder('第2集', 'ep2'), equals(2));
+      expect(extractEpisodeOrder('第10集 结局篇', 'ep10'), equals(10));
+      expect(extractEpisodeOrder('EP05', 'e5'), equals(5));
+
+      final baseTime = DateTime(2026, 12, 8, 12);
+      final groups = groupDownloadTasks([
+        DownloadTaskRecord(
+          taskId: 's1_v1_ep10',
+          sourceId: 's1',
+          videoId: 'v1',
+          episodeId: 'ep10',
+          title: '时空短剧',
+          episodeTitle: '第10集',
+          sourceUrl: 'https://example.com/10.mp4',
+          status: DownloadStatus.paused,
+          progress: 0.5,
+          createdAt: baseTime,
+        ),
+        DownloadTaskRecord(
+          taskId: 's1_v1_ep2',
+          sourceId: 's1',
+          videoId: 'v1',
+          episodeId: 'ep2',
+          title: '时空短剧',
+          episodeTitle: '第2集',
+          sourceUrl: 'https://example.com/2.mp4',
+          status: DownloadStatus.completed,
+          progress: 1.0,
+          downloadedBytes: 2048,
+          createdAt: baseTime.add(const Duration(seconds: 2)),
+        ),
+      ]);
+
+      expect(groups.length, equals(1));
+      final g = groups.first;
+      // 组内必须按自然序号 第2集 在 第10集 前排序
+      expect(g.episodes.map((e) => e.episodeId), equals(['ep2', 'ep10']));
+      expect(g.completedEpisodes, equals(1));
+      expect(g.totalEpisodes, equals(2));
+      expect(g.overallProgress, closeTo(0.75, 0.001));
+      expect(g.badgeLabel, equals('已缓存 1/2'));
+    });
+
+    testWidgets('EpisodeFlowChips 采用流布局完整呈现长短剧集标题且可识别缓存图标', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 480));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: EpisodeFlowChips(
+                episodes: const [
+                  EpisodeChipData(
+                    episodeId: '1',
+                    title: '1',
+                    isCompleted: true,
+                  ),
+                  EpisodeChipData(
+                    episodeId: '2',
+                    title: '第12集 揭开秘密真相特别篇',
+                    isPlaying: true,
+                  ),
+                  EpisodeChipData(
+                    episodeId: '3',
+                    title: '大结局（上）',
+                    isDownloading: true,
+                    progress: 0.4,
+                  ),
+                ],
+                onTap: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Wrap), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('第12集 揭开秘密真相特别篇'), findsOneWidget);
+      expect(find.text('大结局（上） 40%'), findsOneWidget);
+      expect(find.byIcon(Icons.offline_pin_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.equalizer_rounded), findsOneWidget);
+    });
+
+    testWidgets('下载管理页采用剧集宫格布局展示总进度与集数，并可打开流布局剧集抽屉', (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final tempRoot = Directory.systemTemp.createTempSync('ysp_wt_dl_grid_');
+      final mediaFile = File('${tempRoot.path}/ep1.mp4')..writeAsBytesSync([1, 2, 3]);
+      final now = DateTime.now();
+
+      final initialTasks = [
+        DownloadTaskRecord(
+          taskId: 'src_d1_ep1',
+          sourceId: 'src',
+          videoId: 'd1',
+          episodeId: 'ep1',
+          title: '逆袭苍穹',
+          episodeTitle: '第1集',
+          sourceUrl: 'https://example.com/1.mp4',
+          localPath: mediaFile.path,
+          status: DownloadStatus.completed,
+          progress: 1.0,
+          downloadedBytes: 1024 * 1024,
+          createdAt: now,
+        ),
+        DownloadTaskRecord(
+          taskId: 'src_d1_ep2',
+          sourceId: 'src',
+          videoId: 'd1',
+          episodeId: 'ep2',
+          title: '逆袭苍穹',
+          episodeTitle: '第2集 觉醒',
+          sourceUrl: 'https://example.com/2.mp4',
+          status: DownloadStatus.paused,
+          progress: 0.5,
+          createdAt: now.add(const Duration(milliseconds: 10)),
+        ),
+      ];
+
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            appRuntimeDirsProvider.overrideWithValue(
+              AppRuntimeDirs(proxyCacheDir: tempRoot, downloadDir: tempRoot),
+            ),
+            jsRuntimeBridgeProvider.overrideWithValue(NoopJsRuntimeBridge()),
+            initialDownloadTasksProvider.overrideWithValue(initialTasks),
+          ],
+          child: const MaterialApp(home: ToolboxPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 验证按剧集聚合宫格布局与进度/集数文案
+      expect(find.byType(SliverGrid), findsOneWidget);
+      expect(find.text('逆袭苍穹'), findsOneWidget);
+      expect(find.text('1/2 集'), findsOneWidget);
+      expect(find.textContaining('共 1 部剧（2 集）'), findsOneWidget);
+
+      // 点击海报宫格卡展开剧集详情流布局抽屉
+      await tester.tap(find.text('逆袭苍穹'));
+      await tester.pumpAndSettle();
+      expect(find.byType(EpisodeFlowChips), findsOneWidget);
+      expect(find.text('第1集'), findsOneWidget);
+      expect(find.text('第2集 觉醒'), findsOneWidget);
+
+      await cleanupTreeAndDb(tester, db, tempRoot);
     });
   });
 }

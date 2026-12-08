@@ -30,12 +30,16 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL_NAME = "io.github.yuansp/device_storage"
+        private const val DOWNLOAD_CHANNEL_NAME = "io.github.yuansp/download_foreground"
         private const val REQ_VIDEO_PERMISSION = 4102
+        private const val REQ_NOTIFICATION_PERMISSION = 4103
         private const val MAX_SOURCE_FILE_BYTES = 5L * 1024L * 1024L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
+    private var downloadChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -50,6 +54,37 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        val dlChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DOWNLOAD_CHANNEL_NAME,
+        )
+        downloadChannel = dlChannel
+        dlChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestNotificationPermission" -> handleRequestNotificationPermission(result)
+                "startOrUpdate" -> handleStartOrUpdateDownloadService(
+                    title = call.argument<String>("title"),
+                    content = call.argument<String>("content"),
+                    progress = call.argument<Int>("progress") ?: 0,
+                    indeterminate = call.argument<Boolean>("indeterminate") ?: false,
+                    result = result,
+                )
+                "stop" -> handleStopDownloadService(result)
+                else -> result.notImplemented()
+            }
+        }
+
+        DownloadForegroundService.onPauseAllRequested = {
+            mainHandler.post {
+                downloadChannel?.invokeMethod("pauseAll", null)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        DownloadForegroundService.onPauseAllRequested = null
+        super.onDestroy()
     }
 
     /**
@@ -93,6 +128,74 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
+        } else if (requestCode == REQ_NOTIFICATION_PERMISSION) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingNotificationPermissionResult?.success(granted)
+            pendingNotificationPermissionResult = null
+        }
+    }
+
+    /**
+     * Android 13+ 按需申请通知权限，用于展示后台缓存通知栏进度。
+     */
+    private fun handleRequestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(true)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            result.success(true)
+            return
+        }
+        pendingNotificationPermissionResult?.error("CANCELLED", "存在未完成的通知权限请求", null)
+        pendingNotificationPermissionResult = result
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQ_NOTIFICATION_PERMISSION,
+        )
+    }
+
+    /**
+     * 启动或实时刷新前台下载保活服务通知。
+     */
+    private fun handleStartOrUpdateDownloadService(
+        title: String?,
+        content: String?,
+        progress: Int,
+        indeterminate: Boolean,
+        result: MethodChannel.Result,
+    ) {
+        try {
+            val intent = Intent(this, DownloadForegroundService::class.java).apply {
+                action = DownloadForegroundService.ACTION_UPDATE
+                putExtra(DownloadForegroundService.EXTRA_TITLE, title ?: "")
+                putExtra(DownloadForegroundService.EXTRA_CONTENT, content ?: "")
+                putExtra(DownloadForegroundService.EXTRA_PROGRESS, progress.coerceIn(0, 100))
+                putExtra(DownloadForegroundService.EXTRA_INDETERMINATE, indeterminate)
+            }
+            ContextCompat.startForegroundService(this, intent)
+            result.success(true)
+        } catch (_: Throwable) {
+            // 后台强行启动被系统限制时不崩溃，静默返回 false
+            result.success(false)
+        }
+    }
+
+    /**
+     * 停止前台下载保活服务并移除常驻通知。
+     */
+    private fun handleStopDownloadService(result: MethodChannel.Result) {
+        try {
+            stopService(Intent(this, DownloadForegroundService::class.java))
+            result.success(true)
+        } catch (_: Throwable) {
+            result.success(false)
         }
     }
 

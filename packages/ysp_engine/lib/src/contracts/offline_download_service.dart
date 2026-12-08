@@ -126,6 +126,7 @@ class DownloadTaskRecord {
   final DateTime createdAt;
 
   DownloadTaskRecord copyWith({
+    String? sourceUrl,
     String? localPath,
     DownloadStatus? status,
     double? progress,
@@ -143,7 +144,7 @@ class DownloadTaskRecord {
       title: title,
       episodeTitle: episodeTitle,
       coverUrl: coverUrl,
-      sourceUrl: sourceUrl,
+      sourceUrl: sourceUrl ?? this.sourceUrl,
       localPath: localPath ?? this.localPath,
       status: status ?? this.status,
       progress: progress ?? this.progress,
@@ -186,6 +187,9 @@ abstract class OfflineDownloadService {
   /// 将下载请求加入队列。
   Future<DownloadTaskRecord> enqueue(DownloadRequest request);
 
+  /// 批量将整部剧或多个剧集下载请求按正序加入队列。
+  Future<List<DownloadTaskRecord>> enqueueBatch(List<DownloadRequest> requests);
+
   /// 暂停指定任务。
   Future<void> pause(String taskId);
 
@@ -197,6 +201,22 @@ abstract class OfflineDownloadService {
 
   /// 删除任务及可选本地文件。
   Future<void> delete(String taskId, {bool deleteFiles = true});
+
+  /// 暂停指定影片下的全部未完成剧集任务。
+  Future<void> pauseGroup(String sourceId, String videoId);
+
+  /// 恢复指定影片下所有已暂停或失败的剧集任务。
+  Future<void> resumeGroup(String sourceId, String videoId);
+
+  /// 删除指定影片下的全部离线缓存任务及本地文件。
+  Future<void> deleteGroup(
+    String sourceId,
+    String videoId, {
+    bool deleteFiles = true,
+  });
+
+  /// 查询指定影片关联的所有缓存任务快照。
+  List<DownloadTaskRecord> getTasksForMedia(String sourceId, String videoId);
 
   /// 全部暂停。
   Future<void> pauseAll();

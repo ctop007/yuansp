@@ -5,7 +5,7 @@
   "protocolVersion": "2.0",
   "author": "yuansp",
   "description": "YSP-v2 JavaScript 沙盒脚本引擎完整开发模板，示范异步 ysp.httpGet、ysp.httpRace 多路竞速、ysp.crypto 加解密、ysp.kvGet/kvSet 隔离缓存及标准数据返回格式。请将示例域名 https://example-site.org 替换为目标合规站点。",
-  "homepage": "https://github.com/yuansp/yuansp",
+  "homepage": "https://github.com/ctop007/yuansp",
   "tags": [
     "模板",
     "JS沙盒",

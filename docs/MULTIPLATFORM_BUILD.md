@@ -57,8 +57,8 @@ flutter build appbundle --release
   - **中文父路径下的静态分析**：若工程放置在含非 ASCII（中文）字符的路径下，`flutter analyze` 可能因 Dart LSP Server JSON-RPC 编码问题报错，可直接使用 `dart analyze` 完成全量静态检查。
   - **Gradle 网络代理（严禁写入仓库配置）**：受限网络环境构建 Android 包时，请通过临时环境变量注入代理，切勿修改 `app/android/gradle.properties` 提交个人代理地址：
     ```bash
-    HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897 \
-    GRADLE_OPTS="-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7897 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=7897" \
+    HTTP_PROXY=http://127.0.0.1:<代理端口> HTTPS_PROXY=http://127.0.0.1:<代理端口> \
+    GRADLE_OPTS="-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=<代理端口> -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=<代理端口>" \
     flutter build apk --debug
     ```
   - **Android 模拟器播放画面黑屏（`EGL_BAD_ATTRIBUTE`）**：部分 Android Studio 虚拟设备（如 API 35 默认宿主机 GPU 透传）在创建 `media_kit` / libmpv OpenGL 上下文时可能触发 `EGL_emulation: eglCreateContext error 0x3004 (EGL_BAD_ATTRIBUTE)`，导致音频、进度与弹幕正常但视频画面黑屏。可在 AVD 设置中将 `OpenGL ES renderer` 切换为 `SwiftShader / Software`，或直接在真机上运行验收。

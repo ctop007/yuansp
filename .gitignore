@@ -46,3 +46,6 @@ coverage/
 
 # 设计提案临时预览资产（本地保留，仅将最终定稿素材入仓）
 docs/design/icon_proposals*/
+
+# AI Skill 离线分发压缩包（仅作为 Release 资产上传，不提交二进制进源码仓）
+skills/*.zip

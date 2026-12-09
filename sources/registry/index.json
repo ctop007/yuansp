@@ -3,8 +3,8 @@
   "name": "猿视频官方开源示例与模板源仓库",
   "description": "100% 合规开源示例片单（Blender 开放电影、CC0 短视频流、公开 HLS/DASH 测试频道）与 MacCMS v10 / 声明式规则 / JS 沙盒标准模板，由构建工具自动校验并计算 SHA-256 摘要。",
   "author": "yuansp",
-  "homepage": "https://github.com/yuansp/yuansp",
-  "updatedAt": "2026-12-06T06:21:34.947Z",
+  "homepage": "https://github.com/ctop007/yuansp",
+  "updatedAt": "2026-12-09T15:11:44.450Z",
   "mirrors": [
     "https://mirror.ghproxy.com/",
     "https://ghfast.top/"
@@ -43,7 +43,7 @@
       "version": "2.0.0",
       "engineType": "rule",
       "url": "demos/declarative-rule-template.ysp.json",
-      "sha256": "2066bdb0ee2fb3a54af015defa40cc9e6006afe4dd666a71e3473b6f2d66ae00",
+      "sha256": "da5a21c2ea14abb21e61ba241bec040d858da68611112bd9089a77b4f280ddc0",
       "description": "YSP-v2 声明式规则引擎完整模板，演示如何无需编写 JS 代码，通过 CSS Selector、JSONPath、Regex 与原生 Isolate 解密管线完成列表、筛选、搜索、详情与播放解析。请将 https://example-site.org 替换为目标合规站点地址。",
       "tags": [
         "模板",
@@ -67,7 +67,7 @@
       "version": "2.0.0",
       "engineType": "catalog",
       "url": "demos/iptv-sample.ysp.json",
-      "sha256": "0d64625a04052fc98ab9dda0ed4bae5b88e3b9f9df7e9f20a6c11bca4168458a",
+      "sha256": "93b481ca1aa412ca11b2fb1a6d0dce2b10773637a23defb22a521ae8edc91372",
       "icon": "https://download.blender.org/demo/movies/gallery/drive.jpg",
       "description": "汇集 Apple、Mux 与 Shaka 官方公开自适应测试频道（HLS / fMP4 / MPEG-DASH），用于验证紧凑列表与横屏网格排版、直播/轮播多线路切换及代理网关兼容性。",
       "tags": [
@@ -90,7 +90,7 @@
       "version": "2.0.0",
       "engineType": "cms",
       "url": "demos/maccms-v10-template.ysp.json",
-      "sha256": "87131706057eb4ed33755238d7dd267d71258eeccdbbee45dfff1f1f990f16a0",
+      "sha256": "5368dfee80a2ec5fc2cad5f150d00cc8ea8cdac088cfaa810d53b037a3a6c3e5",
       "description": "标准苹果 CMS（MacCMS v10）JSON 采集接口声明式模板。使用前请将 config.apiBase 中的占位域名 https://example-cms.org 替换为您自行搭建或合法授权的站点接口地址。",
       "tags": [
         "模板",
@@ -113,7 +113,7 @@
       "version": "2.0.0",
       "engineType": "catalog",
       "url": "demos/open-shorts-feed.ysp.json",
-      "sha256": "d063bfdde8034b40d8fd0077e086fe3cecd836e7b5e77ec5c4d1ed82fe573a7b",
+      "sha256": "677a3e66f087f47637b15ec7b3c138865f2aa2d6233081e4f39f6e3bbc153f64",
       "icon": "https://media.w3.org/2010/05/bunny/poster.png",
       "description": "演示猿视频抖音式上下滑沉浸短视频流与自适应瀑布流（shortFeed / waterfall）排版效果，附带创作者主页联动、可点击标签及真实公开短视频测试流。",
       "tags": [
@@ -139,7 +139,7 @@
       "version": "2.0.0",
       "engineType": "js",
       "url": "demos/script-js-v2-template.ysp.json",
-      "sha256": "20e8c2d8e3708538ca272396e0719613e0e19960514a58528b0e70a88e785993",
+      "sha256": "05b6793675b550d0e4eb3a356f43bf313b01a963f9fda0a5a9766cad1d2d1b7f",
       "description": "YSP-v2 JavaScript 沙盒脚本引擎完整开发模板，示范异步 ysp.httpGet、ysp.httpRace 多路竞速、ysp.crypto 加解密、ysp.kvGet/kvSet 隔离缓存及标准数据返回格式。请将示例域名 https://example-site.org 替换为目标合规站点。",
       "tags": [
         "模板",

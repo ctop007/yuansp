@@ -1,4 +1,4 @@
-# 猿视频（YuanSP 261206）全平台系统架构设计文档
+# 猿视频（YuanSP）全平台系统架构设计文档
 
 本文档阐述猿视频开源全平台模块化视频聚合框架的 Monorepo 分层拓扑、包间依赖流向、本地 HTTP Range 媒体代理网关原理、多端响应式断点规范、Drift SQLite 数据模型以及与传统单端旧架构的核心对比。
 
@@ -9,7 +9,7 @@
 项目采用“协议与内核纯 Dart 化 + 跨平台 UI 单一代码库 + 零私服开放源生态”的四层架构：
 
 ```text
-yuansp_261206/
+yuansp/
 ├── packages/
 │   ├── ysp_protocol/          # 第 1 层：YSP-v2 开放源协议模型、SemVer、错误码与校验器
 │   ├── ysp_proxy/             # 第 2 层：纯 Dart 本地 HTTP Range 206 代理与 Isolate 解密器

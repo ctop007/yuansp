@@ -5,7 +5,7 @@ description: 将任意视频或短剧网站逆向解析为 猿视频（YuanSP）
 
 # 猿视频（YuanSP）网站解析源制作与实测验收规范
 
-> **定位声明**：猿视频是一款纯本地离线视频播放器，App 内不提供任何线上源商店或 URL 远程拉取导入入口。所有扩展解析源必须生成独立的自包含单文件（推荐 `.ysp.json`），保存到设备 **Download（下载）目录**，再通过 App 内「源 → 扫描导入」仅扫描下载目录完成安全导入与播放。
+> **定位声明**：猿视频是一款纯粹的本地与个人媒体视频播放器，App 内不提供任何线上源商店或 URL 远程拉取入口。所有扩展解析源必须生成独立的自包含单文件（推荐 `.ysp.json` 或 `.js`），保存到设备 **Download（下载）目录**，再通过 App 内 **首页右上角 `···` → 视频源 → 底部高级扩展（JS 脚本 / JSON 解析）→ 扫描视频源**（或手动选取本地文件）完成校验、试运行与添加。
 
 ---
 
@@ -209,12 +209,10 @@ description: 将任意视频或短剧网站逆向解析为 猿视频（YuanSP）
 
 ### 1. 运行本机沙盒全链路自检脚本
 
-写完 `.ysp.json` 后，**必须**执行仓库内置校验脚本验证 5 大函数、封面解码及流地址 HTTP 200 状态（如本地使用代理可加 `NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897`）：
+写完 `.ysp.json` 后，**必须**执行仓库或 Skill 目录内置校验脚本（需 Node.js 18+）验证 5 大函数、封面解码及流地址 HTTP 200 状态（若本地网络需要走代理，可按需设置 `NODE_USE_ENV_PROXY=1` 与 `HTTPS_PROXY` 环境变量）：
 
 ```bash
-NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 \
-  node /Volumes/项目备份/体唯科技存档/projects/yuansp_261206/skills/yuansp-source-authoring/scripts/validate_source.mjs \
-  /Users/naixiu/Downloads/<your_source>.ysp.json
+node skills/yuansp-source-authoring/scripts/validate_source.mjs ./<your_source>.ysp.json
 ```
 
 只有当终端打印出：
@@ -226,9 +224,10 @@ NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 \
 
 方可将最终源文件交付用户。
 
-### 2. 导入猿视频 App 步骤
+### 2. 添加到猿视频 App 步骤
 
-1. 将校验通过的 `<your_source>.ysp.json` 拷贝或下载至手机系统 **`Download/`（下载）目录**（如真机通过微信/浏览器/AirDrop 存入“下载”文件夹，或测试时 `adb push ... /sdcard/Download/`）。
-2. 打开猿视频 App → 切换底部 **`源`** 标签页 → 点击右上角 **`扫描导入`**。
-3. App 会自动仅扫描系统下载目录下的 `.ysp.json` / `.json` / `.js` 文件，勾选并确认导入（或点击条目进入「源码预览 + 免保存试运行」后点击「确认导入」）。
-4. 导入后在「源」页点击卡片即可进入短视频式双列发现与全屏上下滑选集连刷播放。
+1. 将校验通过的 `<your_source>.ysp.json` 拷贝或下载至手机系统 **`Download/`（下载）目录**（如真机通过微信/浏览器/AirDrop 存入“下载”文件夹，或调试时使用 `adb push <your_source>.ysp.json /sdcard/Download/`）。
+2. 打开猿视频 App → 点击首页右上角 **`···`** 菜单 → 选择 **`视频源`**。
+3. 滑到底部高级扩展区域，选择 **`JS 脚本`** 或 **`JSON 解析`**，点击 **`扫描视频源`** 自动检索下载目录文件，或通过“其他目录”手动选择本地配置文件。
+4. 勾选配置文件并确认添加（也可点击条目进入「配置预览 + 免保存试运行」实时验证后再添加）。
+5. 添加完成后返回首页，点击顶部来源切换胶囊即可进入浏览；长按剧集封面支持整剧批量离线缓存，点击即进入短视频式上下滑沉浸播放。

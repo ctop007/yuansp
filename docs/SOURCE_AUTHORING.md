@@ -192,7 +192,7 @@ YSP-v2 沙盒注入了全局 `ysp` 异步宿主对象，彻底替代旧版阻塞
 6. `loadCreatorProfile(creatorId)` -> 返回 `CreatorProfile`（可选）
 7. `loadDanmaku(url)` -> 返回 `DanmakuItem[]`（可选）
 
-完整实战模板请直接查阅 [script-js-v2-template.ysp.json](file:///Volumes/项目备份/体唯科技存档/projects/yuansp_261206/sources/demos/script-js-v2-template.ysp.json)。
+完整实战模板请直接查阅 [script-js-v2-template.ysp.json](../sources/demos/script-js-v2-template.ysp.json)。
 
 ---
 

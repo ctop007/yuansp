@@ -339,7 +339,7 @@ function buildManifestObject(entries, updatedAt) {
     description:
       '100% 合规开源示例片单（Blender 开放电影、CC0 短视频流、公开 HLS/DASH 测试频道）与 MacCMS v10 / 声明式规则 / JS 沙盒标准模板，由构建工具自动校验并计算 SHA-256 摘要。',
     author: 'yuansp',
-    homepage: 'https://github.com/yuansp/yuansp',
+    homepage: 'https://github.com/ctop007/yuansp',
     updatedAt,
     mirrors: DEFAULT_MIRRORS,
     sources: entries,

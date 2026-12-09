@@ -84,4 +84,4 @@ node tools/build_registry.mjs --check
 2. **在客户端设置中添加个人加速节点**：
    打开 **猿视频 App -> 设置 -> GitHub 镜像与加速设置**，支持输入自定义加速前缀。
 3. **1 分钟部署专属 Cloudflare Worker（完全可选）**：
-   如果您担心社区公共镜像被限流，可按 [server/cf-github-proxy/README.md](file:///Volumes/项目备份/体唯科技存档/projects/yuansp_261206/server/cf-github-proxy/README.md) 使用 `npx wrangler deploy` 一键部署白名单代理，再将 Worker 域名填入 App 镜像前缀即可。**注意：不部署该 Worker 时，客户端照样可 100% 正常工作。**
+   如果您担心社区公共镜像被限流，可按 [server/cf-github-proxy/README.md](../server/cf-github-proxy/README.md) 使用 `npx wrangler deploy` 一键部署白名单代理，再将 Worker 域名填入 App 镜像前缀即可。**注意：不部署该 Worker 时，客户端照样可 100% 正常工作。**

@@ -14,13 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 Dart 与 Flutter 环境
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+          pub-cache: false
+
+      - name: 恢复 Dart 核心包依赖缓存
+        id: pub-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: linux-pub-packages-${{ steps.flutter.outputs.VERSION }}-${{ hashFiles('packages/*/pubspec.yaml', 'packages/*/pubspec.lock') }}
+          restore-keys: |
+            linux-pub-packages-${{ steps.flutter.outputs.VERSION }}-
+            linux-pub-packages-
 
       - name: 验证 ysp_protocol
         working-directory: packages/ysp_protocol
@@ -43,18 +55,25 @@ jobs:
           dart analyze
           dart test
 
+      - name: 保存 Dart 核心包依赖缓存
+        if: always() && !cancelled() && steps.pub-cache.outcome == 'success' && steps.pub-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: ${{ steps.pub-cache.outputs.cache-primary-key }}
+
   # 校验源仓库 Schema 与哈希索引一致性
   sources-registry:
     name: 校验源仓库与示例源
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: 运行索引一致性检查
         working-directory: sources
@@ -66,12 +85,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -88,13 +107,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 Flutter 环境
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+          pub-cache: false
+
+      - name: 恢复 Flutter 主应用依赖缓存
+        id: pub-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: linux-pub-app-${{ steps.flutter.outputs.VERSION }}-${{ hashFiles('app/pubspec.yaml', 'app/pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: |
+            linux-pub-app-${{ steps.flutter.outputs.VERSION }}-
+            linux-pub-app-
 
       - name: 获取依赖并静态分析与单测
         working-directory: app
@@ -102,3 +133,10 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
+
+      - name: 保存 Flutter 主应用依赖缓存
+        if: always() && !cancelled() && steps.pub-cache.outcome == 'success' && steps.pub-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: ${{ steps.pub-cache.outputs.cache-primary-key }}

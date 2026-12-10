@@ -18,19 +18,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: 配置 JDK 21
-        uses: actions/setup-java@v4
+      - name: 配置 JDK 21 与 Gradle 缓存
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            app/android/**/*.gradle*
+            app/android/**/gradle-wrapper.properties
 
       - name: 配置 Flutter
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+          pub-cache: false
+
+      - name: 恢复 Pub 依赖缓存
+        id: pub-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: linux-pub-app-${{ steps.flutter.outputs.VERSION }}-${{ hashFiles('app/pubspec.yaml', 'app/pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: |
+            linux-pub-app-${{ steps.flutter.outputs.VERSION }}-
+            linux-pub-app-
 
       - name: 构建 Release APK
         working-directory: app
@@ -39,23 +55,52 @@ jobs:
           flutter build apk --release --split-per-abi
 
       - name: 上传 Android 构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-apks
           path: app/build/app/outputs/flutter-apk/*.apk
+
+      - name: 保存 Pub 依赖缓存
+        if: always() && !cancelled() && steps.pub-cache.outcome == 'success' && steps.pub-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: ${{ steps.pub-cache.outputs.cache-primary-key }}
 
   build-macos:
     name: 构建 macOS 应用包
     runs-on: macos-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 配置 Flutter
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+          pub-cache: false
+
+      - name: 恢复 Pub 依赖缓存
+        id: pub-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: macos-pub-${{ steps.flutter.outputs.VERSION }}-${{ hashFiles('app/pubspec.yaml', 'app/pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: |
+            macos-pub-${{ steps.flutter.outputs.VERSION }}-
+            macos-pub-
+
+      - name: 缓存 CocoaPods
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            app/macos/Pods
+          key: macos-pods-${{ hashFiles('app/macos/Podfile', 'app/macos/Podfile.lock', 'app/pubspec.lock') }}
+          restore-keys: |
+            macos-pods-
 
       - name: 构建 macOS 发行包
         working-directory: app
@@ -66,23 +111,50 @@ jobs:
           zip -r yuansp-macos.zip *.app
 
       - name: 上传 macOS 构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-bundle
           path: app/build/macos/Build/Products/Release/yuansp-macos.zip
+
+      - name: 保存 Pub 依赖缓存
+        if: always() && !cancelled() && steps.pub-cache.outcome == 'success' && steps.pub-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: ${{ steps.pub-cache.outputs.cache-primary-key }}
 
   build-windows:
     name: 构建 Windows 应用包
     runs-on: windows-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 配置 Flutter
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+          pub-cache: false
+
+      - name: 恢复 Pub 依赖缓存
+        id: pub-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: windows-pub-${{ steps.flutter.outputs.VERSION }}-${{ hashFiles('app/pubspec.yaml', 'app/pubspec.lock', 'packages/*/pubspec.yaml') }}
+          restore-keys: |
+            windows-pub-${{ steps.flutter.outputs.VERSION }}-
+            windows-pub-
+
+      - name: 缓存 Windows CMake 构建产物
+        uses: actions/cache@v6
+        with:
+          path: app/build/windows/x64
+          key: windows-cmake-release-${{ steps.flutter.outputs.VERSION }}-${{ hashFiles('app/pubspec.yaml', 'app/pubspec.lock', 'app/windows/**') }}
+          restore-keys: |
+            windows-cmake-release-${{ steps.flutter.outputs.VERSION }}-
 
       - name: 构建 Windows 发行包
         working-directory: app
@@ -93,10 +165,17 @@ jobs:
           Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "yuansp-windows-x64.zip"
 
       - name: 上传 Windows 构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-bundle
           path: app/yuansp-windows-x64.zip
+
+      - name: 保存 Pub 依赖缓存
+        if: always() && !cancelled() && steps.pub-cache.outcome == 'success' && steps.pub-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+          key: ${{ steps.pub-cache.outputs.cache-primary-key }}
 
   publish-release:
     name: 发布 GitHub Release
@@ -104,12 +183,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 下载全部产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
       - name: 创建 Release 并附带多端构建包
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
           generate_release_notes: true
